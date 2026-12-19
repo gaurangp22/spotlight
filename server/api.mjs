@@ -395,7 +395,12 @@ export function createApi({ db, key = randomBytes(32), fetcher = fetch } = {}) {
   const expansion = expansionRoutes({ db, key, profile, validateItem, getPost, postJSON, postsJSON, visibleSQL, viewerArgs, emailOtp, push, taste });
   const beta = betaRoutes({ db, profile, notify, webApp });
   let closed = false;
+  // Include replacement sockets opened after an aborted poll, even before
+  // their first request. Keep pipelined responses alive until all finish.
+  const connections = new Map();
   const server = createServer(async (req, res) => {
+    const socket = req.socket;
+    connections.set(socket, (connections.get(socket) || 0) + 1);
     const requestId = randomUUID();
     res.setHeader('X-Request-Id', requestId);
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -403,10 +408,10 @@ export function createApi({ db, key = randomBytes(32), fetcher = fetch } = {}) {
     res.setHeader('Referrer-Policy', 'no-referrer');
     if (closed) res.setHeader('Connection', 'close');
     res.once('finish', () => {
-      if (closed) {
-        server.closeIdleConnections?.();
-        queueMicrotask(() => server.closeIdleConnections?.());
-      }
+      if (!connections.has(socket)) return;
+      const pending = connections.get(socket) - 1;
+      connections.set(socket, pending);
+      if (closed && !pending) socket.end();
     });
     const sendBytes = async (raw, contentType, status = 200, { etag = false, cache = null, extraHeaders = null } = {}) => {
       if (res.writableEnded || res.destroyed) return;
@@ -1087,13 +1092,20 @@ export function createApi({ db, key = randomBytes(32), fetcher = fetch } = {}) {
       await send({ error: status === 500 ? 'The server could not complete the request. Please try again.' : error.message, requestId }, status);
     }
   });
+  server.on('connection', socket => {
+    if (closed) return socket.destroy();
+    connections.set(socket, 0);
+    socket.once('close', () => connections.delete(socket));
+  });
   server.shutdown = () => {
     if (closed) return;
     closed = true;
     clearInterval(rateCleanup);
     push.close();
     expansion.close();
-    server.closeIdleConnections?.();
+    for (const [socket, pending] of connections) {
+      if (!pending) socket.end();
+    }
   };
   server.liveWaiters = (id) => expansion.waiterCount(id);
   server.on('close', () => server.shutdown());
