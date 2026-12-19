@@ -13,7 +13,7 @@ const DEEZER_GENRES = { 132: 'Pop', 116: 'Hip-Hop/Rap', 152: 'Rock', 113: 'Dance
 const genre = (name) => (typeof name === 'string' && name.trim() && name.length <= 60 ? { genre: name.trim() } : {});
 
 export function catalogService(fetcher = fetch) {
-  const cache = new Map();
+  const cache = new Map(), inflight = new Map();
   const tmdbKey = process.env.TMDB_API_KEY || '';
   async function json(url, headers = {}) {
     const response = await fetcher(url, { headers: { Accept: 'application/json', ...headers }, signal: AbortSignal.timeout(10000) });
@@ -58,8 +58,24 @@ export function catalogService(fetcher = fetch) {
         artwork: https(a.picture_xl || a.picture_big), externalUrl: https(a.link),
       }));
     },
-    async movie(q) {
-      if (!tmdbKey) fail(503, 'Movie search has not been set up on this server yet.');
+    async game(q) {
+      const data = await json('https://store.steampowered.com/api/storesearch/?' + new URLSearchParams({ term: q, l: 'english', cc: 'US' }));
+      return (data.items || []).filter(g => g.type === 'app' && Number.isInteger(g.id) && g.name).map(g => ({
+        kind: 'game', id: 'game-steam' + g.id, title: g.name, artist: 'Steam',
+        artwork: https(g.tiny_image), externalUrl: 'https://store.steampowered.com/app/' + g.id + '/',
+      }));
+    },
+    async movie(q, country) {
+      if (!tmdbKey) {
+        const find = region => json('https://itunes.apple.com/search?' + new URLSearchParams({ term: q, country: region, limit: '150' }));
+        let data = await find(country);
+        if (!data.results?.some(m => m.kind === 'feature-movie') && country !== 'US') data = await find('US');
+        return (data.results || []).filter(m => m.kind === 'feature-movie' && m.trackId && m.trackName).map(m => ({
+          kind: 'movie', id: 'movie-apple' + m.trackId, title: m.trackName,
+          artist: [m.artistName || 'Film', year(m.releaseDate)].filter(Boolean).join(' · '),
+          artwork: https(m.artworkUrl100?.replace('100x100bb', '600x600bb')), externalUrl: https(m.trackViewUrl),
+        }));
+      }
       // A v4 read-access token is long; a v3 key is 32 hex characters.
       const bearer = tmdbKey.length > 40;
       const params = new URLSearchParams({ query: q, include_adult: 'false', ...(bearer ? {} : { api_key: tmdbKey }) });
@@ -120,18 +136,23 @@ export function catalogService(fetcher = fetch) {
     },
   };
   return {
-    kinds: { song: true, album: true, podcast: true, artist: true, movie: !!tmdbKey, show: true, book: true },
+    kinds: { song: true, album: true, podcast: true, artist: true, movie: true, game: true, show: true, book: true },
     async albumTracks(albumId) {
       const apple = albumId.match(/^album-(\d{1,15})$/)?.[1], deezerId = albumId.match(/^deezer-album-(\d{1,15})$/)?.[1];
       if (!apple && !deezerId) fail(400, 'Choose an album to rate.');
       const key = `tracks:${albumId}`;
       const hit = cache.get(key);
       if (hit && hit.until > Date.now()) return hit.items;
-      const result = apple ? await tracklists.apple(apple) : await tracklists.deezer(deezerId);
-      if (!result.items.length) fail(404, 'That album has no tracks to rate.');
-      if (cache.size >= MAX_ENTRIES) cache.delete(cache.keys().next().value);
-      cache.set(key, { items: result, until: Date.now() + TTL });
-      return result;
+      if (inflight.has(key)) return inflight.get(key);
+      const pending = (async () => {
+        const result = apple ? await tracklists.apple(apple) : await tracklists.deezer(deezerId);
+        if (!result.items.length) fail(404, 'That album has no tracks to rate.');
+        if (cache.size >= MAX_ENTRIES) cache.delete(cache.keys().next().value);
+        cache.set(key, { items: result, until: Date.now() + TTL });
+        return result;
+      })().finally(() => inflight.delete(key));
+      inflight.set(key, pending);
+      return pending;
     },
     async search(kind, q, country = 'US') {
       if (!Object.hasOwn(sources, kind)) fail(400, 'Choose a valid category.');
@@ -139,10 +160,15 @@ export function catalogService(fetcher = fetch) {
       const key = `${kind}:${country}:${q.toLowerCase()}`;
       const hit = cache.get(key);
       if (hit && hit.until > Date.now()) return hit.items;
-      const items = await sources[kind](q, country);
-      if (cache.size >= MAX_ENTRIES) cache.delete(cache.keys().next().value);
-      cache.set(key, { items, until: Date.now() + TTL });
-      return items;
+      if (inflight.has(key)) return inflight.get(key);
+      const pending = (async () => {
+        const items = await sources[kind](q, country);
+        if (cache.size >= MAX_ENTRIES) cache.delete(cache.keys().next().value);
+        cache.set(key, { items, until: Date.now() + TTL });
+        return items;
+      })().finally(() => inflight.delete(key));
+      inflight.set(key, pending);
+      return pending;
     },
   };
 }

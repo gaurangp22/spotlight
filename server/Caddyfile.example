@@ -1,4 +1,19 @@
-# Replace this hostname with your API domain. Caddy provisions HTTPS automatically.
-api.your-domain.com {
+# Single host deployment with three DNS names. Run the API as a local service on 127.0.0.1:8787.
+# Set RIFFS_DOMAIN in Caddy's environment to the bare domain, without an https:// prefix.
+{$RIFFS_DOMAIN} {
+    root * /srv/riffs/site/out
+    encode zstd gzip
+    file_server
+}
+
+app.{$RIFFS_DOMAIN} {
+    root * /srv/riffs/dist
+    encode zstd gzip
+    try_files {path} /index.html
+    file_server
+}
+
+api.{$RIFFS_DOMAIN} {
+    encode zstd gzip
     reverse_proxy 127.0.0.1:8787
 }

@@ -1,3 +1,4 @@
+import { ProviderPicker } from '../ui/ProviderPicker';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useRef, useState } from 'react';
 import { View } from 'react-native';
@@ -6,7 +7,7 @@ import { searchCatalog } from '../lib/music';
 import { parseTrackList } from '../lib/playlist';
 import { MusicItem, Ranking } from '../lib/types';
 import { useApp } from '../store/AppContext';
-import { MusicRow, Screen } from '../ui/components';
+import { MusicRow, Screen, SignInGate } from '../ui/components';
 import { useTask, Visibility } from '../ui/forms';
 import { haptic } from '../ui/haptics';
 import { MusicPicker } from '../ui/MusicPicker';
@@ -32,7 +33,7 @@ async function match(title: string, artist: string) {
 function ImportForm() {
   const { target: rawTarget } = useLocalSearchParams<{ target?: string }>();
   const target: Target = rawTarget === 'ranking' || rawTarget === 'moodboard' ? rawTarget : 'pod';
-  const { user, savePod, setDraft, setMoodDraft } = useApp();
+  const { user, spotifyConnected, savePod, setDraft, setMoodDraft } = useApp();
   const LIMIT = LIMITS[target];
   const { busy, run } = useTask();
   const [link, setLink] = useState(''), [source, setSource] = useState(''), [title, setTitle] = useState(''), [note, setNote] = useState('');
@@ -77,12 +78,12 @@ function ImportForm() {
   }
 
   function finish() {
-    if (target === 'ranking') { setDraft((v) => ({ ...v, title: v.title || `${title.trim() || 'My playlist'}, ranked`, items })); router.replace('/builder'); return; }
-    if (target === 'moodboard') { setMoodDraft((v) => ({ ...v, title: v.title || title.trim(), items: items.slice(0, MOOD_SONGS) })); router.replace('/moodboard'); return; }
+    if (target === 'ranking') { setDraft((v) => ({ ...v, visibility: visibility === 'private' ? 'private' : v.visibility, title: v.title || `${title.trim() || 'My playlist'}, ranked`, items })); router.replace('/builder'); return; }
+    if (target === 'moodboard') { setMoodDraft((v) => ({ ...v, visibility: visibility === 'private' ? 'private' : v.visibility, title: v.title || title.trim(), items: items.slice(0, MOOD_SONGS) })); router.replace('/moodboard'); return; }
     return run(async () => { const post = await savePod({ title: title.trim(), subtitle: 'A playlist brought into Riffs.', items, visibility, open: false, sourceUrl: source || undefined }); router.replace(`/ranking/${post.id}`); });
   }
 
-  if (!user) return <Screen back title="Import a playlist"><Button label="Sign in" onPress={() => router.push('/auth')} /></Screen>;
+  if (!user) return <SignInGate title="Import a playlist" text="Bring over a track list and review matches before saving." />
   const count = target === 'moodboard' ? Math.min(items.length, MOOD_SONGS) : items.length;
   const cta = target === 'pod' ? `Publish pod · ${count} songs` : `Use ${count} ${count === 1 ? 'song' : 'songs'}`;
   return <Screen back title="Import a playlist" large
@@ -90,14 +91,22 @@ function ImportForm() {
     <T v="subhead" tone="secondary" style={{ marginBottom: space.lg }}>
       {target === 'ranking' ? 'The songs replace the picks in your ranking draft.' : target === 'moodboard' ? `The first ${MOOD_SONGS} songs go on your mood board.` : 'Turn a playlist into a Riffs pod your friends can browse and rate.'}
     </T>
+    <ProviderPicker key={user?.id} limit={LIMIT} disabled={busy} choose={(name, picks) => {
+      job.current++; setItems(picks); setTitle(name); setMisses([]); setSource(''); setVisibility('private'); setNote('Imported privately. Review the tracks and visibility before posting.');
+    }} />
+    {spotifyConnected && <Button label="Import my Spotify top tracks" disabled={busy} variant="secondary" style={{ marginBottom: space.md }} onPress={() => void run(async () => {
+      const result = await api<{ items: MusicItem[] }>('/spotify/top?type=tracks&range=medium_term');
+      if (!result.items.length) throw new Error('No top tracks found.');
+      job.current++; setItems(unique(result.items).slice(0, LIMIT)); setTitle('My Spotify top tracks'); setVisibility('private'); setMisses([]); setSource(''); setNote('Check your picks before sharing.');
+    })} />}
     <Card style={{ gap: space.md }}>
       <TextField label="Playlist link" value={link} onChangeText={setLink} placeholder="https://open.spotify.com/playlist/…" autoCapitalize="none" autoCorrect={false} keyboardType="url" maxLength={1000}
-        hint="In Spotify: ••• → Share → Copy link to playlist. The playlist must be public." />
+        hint="Paste a public Spotify, Apple Music or Deezer playlist link. If the provider limits access, paste the track list below." />
       <Button label="Import songs" icon="download-outline" loading={busy && !progress} disabled={!link.trim() || busy} onPress={() => void run(readLink)} />
     </Card>
     {!pasting ? <Button label="No link? Paste a track list instead" variant="plain" size="sm" onPress={() => setPasting(true)} style={{ marginTop: space.sm }} />
       : <Card style={{ gap: space.md, marginTop: space.lg }}>
-        <TextField label="Track list" value={raw} onChangeText={setRaw} multiline maxLength={20000} placeholder={'Song | Artist\nSong | Artist'} hint="One per line, or a CSV export with Track Name and Artist columns. Up to 100." />
+        <TextField label="Track list" value={raw} onChangeText={setRaw} multiline maxLength={20000} placeholder={'Song | Artist\nSong | Artist'} hint="Paste up to 100 lines, a Spotify CSV, or an Apple Music tab-separated list with Name and Artist columns." />
         <Button label={progress || 'Find these songs'} variant="secondary" loading={!!progress} disabled={!raw.trim() || busy} onPress={() => void run(matchTracks)} />
       </Card>}
 

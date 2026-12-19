@@ -6,20 +6,21 @@ export function currentWeek(time = new Date()) {
   day.setUTCDate(day.getUTCDate() - (day.getUTCDay() + 6) % 7);
   return day.toISOString().slice(0, 10);
 }
-export function communityRoutes({ db, profile, validateItem, getPost, postJSON, visibleSQL, viewerArgs, notify, taste }) {
+const PUBLIC_USER = 'u.id, u.handle, u.name, u.bio, u.status, u.avatar, u.favorite_artists, u.onboarding_complete, u.email_verified, u.created_at, u.is_bot';
+export function communityRoutes({ db, profile, validateItem, getPost, postJSON, postsJSON, visibleSQL, viewerArgs, notify, push, taste }) {
   const unblocked = (column) => `NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.user_id=? AND b.blocked_id=${column}) OR (b.blocked_id=? AND b.user_id=${column}))`;
   async function clubFor(id, viewer) {
     const row = await db.get(`SELECT c.*, u.handle, u.name AS owner_name, u.avatar,
       (SELECT COUNT(*) FROM club_members WHERE club_id=c.id) AS members,
       EXISTS(SELECT 1 FROM club_members WHERE club_id=c.id AND user_id=?) AS joined
-      FROM clubs c JOIN users u ON u.id=c.owner_id WHERE c.id=? AND ${unblocked('c.owner_id')}`, viewer || '', id, viewer || '', viewer || '');
+      FROM clubs c JOIN users u ON u.id=c.owner_id WHERE c.id=? AND u.suspended=0 AND ${unblocked('c.owner_id')}`, viewer || '', id, viewer || '', viewer || '');
     if (!row) fail(404, 'This club is unavailable.');
     return row;
   }
   const clubJSON = (row) => ({ id: row.id, name: row.name, description: row.description, ownerId: row.owner_id,
     owner: row.owner_name, handle: `@${row.handle}`, avatar: row.avatar || undefined, members: row.members, joined: !!row.joined, createdAt: row.created_at });
   return async ({ path, method, body, user, url, send, rate }) => {
-    const done = (data, status = 200) => { send(data, status); return true; };
+    const done = async (data, status = 200, opts) => { await send(data, status, opts); return true; };
     const signed = () => { if (!user) fail(401, 'Sign in to continue.'); };
     const now = () => new Date().toISOString();
     if (path === '/api/me/onboarding' && method === 'PUT') {
@@ -35,11 +36,11 @@ export function communityRoutes({ db, profile, validateItem, getPost, postJSON, 
     const connections = path.match(/^\/api\/people\/([a-z0-9_]{3,24})\/(followers|following)$/);
     if (connections && method === 'GET') {
       const viewer = user?.id || '';
-      const target = await db.get(`SELECT id FROM users WHERE handle=? AND ${unblocked('id')}`, connections[1], viewer, viewer);
+      const target = await db.get(`SELECT id FROM users WHERE handle=? AND suspended=0 AND ${unblocked('id')}`, connections[1], viewer, viewer);
       if (!target) fail(404, 'Profile unavailable.');
       const offset = Math.max(0, Math.min(10000, Number(url.searchParams.get('offset')) || 0));
       const followers = connections[2] === 'followers';
-      const rows = await db.all(`SELECT u.* FROM follows f JOIN users u ON u.id=f.${followers ? 'follower_id' : 'followed_id'}
+      const rows = await db.all(`SELECT ${PUBLIC_USER} FROM follows f JOIN users u ON u.id=f.${followers ? 'follower_id' : 'followed_id'}
         WHERE f.${followers ? 'followed_id' : 'follower_id'}=? AND u.suspended=0 AND ${unblocked('u.id')} ORDER BY u.name,u.id LIMIT 30 OFFSET ?`, target.id, viewer, viewer, offset);
       return done({ people: rows.map(profile), nextOffset: rows.length === 30 ? offset + 30 : null });
     }
@@ -49,7 +50,7 @@ export function communityRoutes({ db, profile, validateItem, getPost, postJSON, 
         db.all('SELECT item,created_at FROM saved_items WHERE user_id=? ORDER BY created_at DESC LIMIT 300', user.id),
         db.all(`SELECT p.*, u.handle,u.name,u.avatar FROM saved_posts s JOIN posts p ON p.id=s.post_id JOIN users u ON u.id=p.user_id WHERE s.user_id=? AND ${visibleSQL} ORDER BY s.created_at DESC LIMIT 200`, user.id, ...viewerArgs(user.id)),
       ]);
-      return done({ items: items.map((row) => ({ item: JSON.parse(row.item), savedAt: row.created_at })), posts: await Promise.all(rows.map((row) => postJSON(row, user.id))) });
+      return done({ items: items.map((row) => ({ item: JSON.parse(row.item), savedAt: row.created_at })), posts: await postsJSON(rows, user.id) });
     }
     const savedItem = path.match(/^\/api\/library\/items\/([^/]+)$/);
     if (savedItem && ['PUT', 'DELETE'].includes(method)) {
@@ -76,8 +77,11 @@ export function communityRoutes({ db, profile, validateItem, getPost, postJSON, 
     if (path === '/api/clubs') {
       if (method === 'GET') {
         const viewer = user?.id || '';
-        const rows = await db.all(`SELECT c.id FROM clubs c WHERE ${unblocked('c.owner_id')} ORDER BY c.created_at DESC LIMIT 100`, viewer, viewer);
-        return done({ clubs: await Promise.all(rows.map(async (row) => clubJSON(await clubFor(row.id, viewer)))) });
+        const rows = await db.all(`SELECT c.*, u.handle, u.name AS owner_name, u.avatar,
+          (SELECT COUNT(*) FROM club_members WHERE club_id=c.id) AS members,
+          EXISTS(SELECT 1 FROM club_members WHERE club_id=c.id AND user_id=?) AS joined
+          FROM clubs c JOIN users u ON u.id=c.owner_id WHERE u.suspended=0 AND ${unblocked('c.owner_id')} ORDER BY c.created_at DESC LIMIT 100`, viewer, viewer, viewer);
+        return done({ clubs: rows.map(clubJSON) });
       }
       if (method === 'POST') {
         signed(); rate(`create-club:${user.id}`, 5, 3600000);
@@ -91,8 +95,10 @@ export function communityRoutes({ db, profile, validateItem, getPost, postJSON, 
     if (clubRoute) {
       const [, id, action] = clubRoute, club = await clubFor(id, user?.id);
       if (!action && method === 'GET') {
-        const rows = await db.all('SELECT week,post_id FROM club_weeks WHERE club_id=? ORDER BY week DESC LIMIT 52', id);
-        const weeks = await Promise.all(rows.map(async (row) => ({ week: row.week, post: await postJSON(await getPost(row.post_id, user?.id), user?.id) })));
+        const rows = await db.all(`SELECT w.week, p.*, u.handle, u.name, u.avatar FROM club_weeks w JOIN posts p ON p.id=w.post_id JOIN users u ON u.id=p.user_id
+          WHERE w.club_id=? AND ${visibleSQL} ORDER BY w.week DESC LIMIT 52`, id, ...viewerArgs(user?.id));
+        const formatted = await postsJSON(rows, user?.id);
+        const weeks = rows.map((row, index) => ({ week: row.week, post: formatted[index] }));
         return done({ club: clubJSON(club), weeks, currentWeek: currentWeek() });
       }
       signed();
@@ -113,8 +119,12 @@ export function communityRoutes({ db, profile, validateItem, getPost, postJSON, 
             { sql: 'INSERT INTO club_weeks VALUES (?,?,?)', args: [id, week, postId] },
           ]);
         } catch (error) { if (/UNIQUE|unique/.test(error.message)) fail(409, 'This week already has an album. A new week starts on Monday (UTC).'); throw error; }
-        const members = await db.all(`SELECT user_id FROM club_members WHERE club_id=? AND ${unblocked('user_id')}`, id, user.id, user.id);
-        for (const member of members) await notify(member.user_id, user.id, 'club', postId);
+        const members = await db.all(`SELECT user_id FROM club_members WHERE club_id=? AND user_id<>? AND ${unblocked('user_id')}`, id, user.id, user.id, user.id);
+        if (members.length) {
+          const at = now();
+          await db.batch(members.map((member) => ({ sql: 'INSERT INTO notifications VALUES (?, ?, ?, ?, ?, 0, ?)', args: [randomUUID(), member.user_id, user.id, postId, 'club', at] })));
+          if (push) await push.enqueueMany(members.map((member) => member.user_id), user.id, 'club', postId);
+        }
         return done({ post: await postJSON(await getPost(postId, user.id), user.id), week }, 201);
       }
       if (!action && method === 'DELETE') {

@@ -1,9 +1,18 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { GestureResponderEvent, PanResponder, PanResponderGestureState, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { GestureResponderEvent, PanResponder, PanResponderGestureState, PixelRatio, Platform, StyleSheet, Text, View } from 'react-native';
 import { haptic } from './haptics';
 import { IconButton } from './primitives';
 import { font, radius, space } from './theme';
+
+/**
+ * Converts a desired physical output dimension (px) into the `width`/`height` option expected by
+ * `react-native-view-shot`: Android treats the values as pixels, whereas iOS treats them as points
+ * and multiplies by `UIScreen.main.scale` (3× on modern iPhones).
+ */
+export function viewShotPixels(px: number, os: string = Platform.OS, ratio: number = PixelRatio.get()): number {
+  return os === 'ios' ? Math.max(1, Math.round(px / Math.max(1, ratio))) : px;
+}
 
 /**
  * Where the card sits on a video, as fractions of the frame, so the small preview, the camera stage, and the
@@ -12,6 +21,7 @@ import { font, radius, space } from './theme';
 export type CardLayout = { x: number; y: number; scale: number };
 export const DEFAULT_LAYOUT: CardLayout = { x: 0, y: 0, scale: 1 };
 const MIN_SCALE = 0.6, MAX_SCALE = 1.6;
+const PERSIST_DEBOUNCE_MS = 250;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const tidy = (l: CardLayout): CardLayout => ({ x: clamp(l.x, -0.45, 0.45), y: clamp(l.y, -0.3, 0.75), scale: clamp(l.scale, MIN_SCALE, MAX_SCALE) });
 
@@ -23,11 +33,34 @@ export const cardTransform = (l: CardLayout | undefined, width: number, height: 
 export function useCardLayout(kind: 'review' | 'countdown') {
   const key = `riffs-video-layout-v1:${kind}`;
   const [layout, setLayout] = useState<CardLayout>(DEFAULT_LAYOUT);
-  useEffect(() => {
-    AsyncStorage.getItem(key).then((raw) => { if (raw) setLayout(tidy({ ...DEFAULT_LAYOUT, ...JSON.parse(raw) })); }).catch(() => {});
+  const pending = useRef<CardLayout | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flush = useCallback(() => {
+    if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+    const next = pending.current;
+    if (!next) return;
+    pending.current = null;
+    AsyncStorage.setItem(key, JSON.stringify(next)).catch(() => {});
   }, [key]);
-  const update = (next: CardLayout) => { const value = tidy(next); setLayout(value); AsyncStorage.setItem(key, JSON.stringify(value)).catch(() => {}); };
-  return [layout, update] as const;
+
+  useEffect(() => {
+    let active = true;
+    AsyncStorage.getItem(key).then((raw) => {
+      if (active && raw) setLayout(tidy({ ...DEFAULT_LAYOUT, ...JSON.parse(raw) }));
+    }).catch(() => {});
+    return () => { active = false; flush(); };
+  }, [key, flush]);
+
+  const update = useCallback((next: CardLayout) => {
+    const value = tidy(next);
+    setLayout(value);
+    pending.current = value;
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(flush, PERSIST_DEBOUNCE_MS);
+  }, [flush]);
+
+  return [layout, update, flush] as const;
 }
 
 const distance = (e: GestureResponderEvent) => {
@@ -39,10 +72,12 @@ const distance = (e: GestureResponderEvent) => {
  * A clear layer over the video stage: drag with one finger to move the card, pinch with two to resize it.
  * It sits outside the captured overlay, so nothing of it ends up in the video.
  */
-export function LayoutGestures({ layout, onChange, width, height, enabled }: { layout: CardLayout; onChange: (l: CardLayout) => void; width: number; height: number; enabled: boolean }) {
+export function LayoutGestures({ layout, onChange, onCommit, width, height, enabled }: {
+  layout: CardLayout; onChange: (l: CardLayout) => void; onCommit?: () => void; width: number; height: number; enabled: boolean;
+}) {
   // The responder is built once; these refs hand it the latest values without rebuilding it mid-gesture.
-  const live = useRef(layout), change = useRef(onChange), size = useRef({ width, height });
-  useEffect(() => { live.current = layout; change.current = onChange; size.current = { width, height }; });
+  const live = useRef(layout), change = useRef(onChange), commit = useRef(onCommit), size = useRef({ width, height });
+  useEffect(() => { live.current = layout; change.current = onChange; commit.current = onCommit; size.current = { width, height }; });
   const start = useRef({ layout, pinch: 0, dx: 0, dy: 0, fingers: 0 });
   const responder = useMemo(() => {
     // Drags use the gesture's own movement (works for fingers and a mouse); pinches use the two touch points.
@@ -63,6 +98,8 @@ export function LayoutGestures({ layout, onChange, width, height, enabled }: { l
         if (fingers >= 2 && s.pinch > 0) change.current({ ...s.layout, scale: s.layout.scale * distance(e) / s.pinch });
         else change.current({ ...s.layout, x: s.layout.x + (g.dx - s.dx) / w, y: s.layout.y + (g.dy - s.dy) / h });
       },
+      onPanResponderRelease: () => { commit.current?.(); },
+      onPanResponderTerminate: () => { commit.current?.(); },
       onPanResponderTerminationRequest: () => false,
     });
   }, []);

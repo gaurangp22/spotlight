@@ -1,29 +1,28 @@
-import * as Sharing from 'expo-sharing';
+import { copySticker, exportCard, canSendStory } from '../lib/story';
 import React, { useRef, useState } from 'react';
 import { Platform, Text, useWindowDimensions, View } from 'react-native';
 import { shareLink } from '../lib/links';
-import ViewShot from 'react-native-view-shot';
+import { ScanCode } from './StoryArt';
 import { categories } from '../lib/categories';
 import { errorMessage } from '../lib/api';
 import { MusicItem, Ranking, Rating } from '../lib/types';
-import { useApp } from '../store/AppContext';
 import { ScoreBadge } from './components';
 import { haptic } from './haptics';
 import { MoodGrid } from './mood';
-import { Artwork, Button, Segmented, T } from './primitives';
-import { curve, font, radius, shadow, space, useTheme } from './theme';
+import { Artwork, Button, Segmented, T, Tap } from './primitives';
+import { curve, font, shadow, space, useTheme } from './theme';
 
 export const templates = {
+  lime: { bg: '#C6FF3D', fg: '#111111', muted: '#252B11', rule: '#15151555', accent: '#111111' },
   night: { bg: '#141413', fg: '#FFFFFF', muted: '#FFFFFF99', rule: '#FFFFFF1F', accent: '#C6FF3D' },
   paper: { bg: '#F7F3EA', fg: '#141413', muted: '#14141399', rule: '#1414131A', accent: '#C63A22' },
   red: { bg: '#C63A22', fg: '#FFFFFF', muted: '#FFFFFFB3', rule: '#FFFFFF33', accent: '#FFFFFF' },
 };
 export type Template = keyof typeof templates;
-type Colors = (typeof templates)[Template];
+export type Colors = (typeof templates)[Template];
 /** Post is Instagram's 4:5 feed shape; Story fills a 9:16 phone screen. */
 export type Format = 'post' | 'story';
-const aspect: Record<Format, number> = { post: 1.25, story: 16 / 9 };
-const exportSize: Record<Format, { width: number; height: number }> = { post: { width: 1080, height: 1350 }, story: { width: 1080, height: 1920 } };
+
 
 export function Wordmark({ color, accent, size = 15 }: { color: string; accent: string; size?: number }) {
   return <Text style={{ fontFamily: font.heavy, fontSize: size, letterSpacing: -0.4, color }}>Riffs<Text style={{ color: accent }}>.</Text></Text>;
@@ -34,7 +33,7 @@ function Overline({ t, children }: { t: Colors; children: React.ReactNode }) {
 }
 
 function Row({ item, index, t, width, score, first }: { item: MusicItem; index: number; t: Colors; width: number; score?: number; first: boolean }) {
-  return <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 7, borderTopWidth: first ? 0 : 1, borderColor: t.rule }}>
+  return <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 4, borderTopWidth: first ? 0 : 1, borderColor: t.rule }}>
     <Text style={{ fontFamily: font.bold, fontSize: 15, color: index === 0 ? t.accent : t.fg, width: 16, fontVariant: ['tabular-nums'] }}>{index + 1}</Text>
     <Artwork item={item} size={width * 0.12} rounded={6} />
     <View style={{ flex: 1 }}>
@@ -53,8 +52,9 @@ export function PostCardBody({ post, t, width, format }: { post: Ranking; t: Col
   }
   if (post.kind === 'review') {
     const item = post.items[0];
-    const art = width * (story ? 0.62 : 0.44);
-    return <View style={{ alignItems: 'center', gap: story ? 16 : 10 }}>
+    if (!item) return null;
+    const art = width * (story ? 0.48 : 0.38);
+    return <View style={{ alignItems: 'center', gap: story ? 10 : 7 }}>
       <Overline t={t}>{`${categories[item.kind].label.toUpperCase()} REVIEW`}</Overline>
       <View>
         <Artwork item={item} size={art} rounded={12} />
@@ -64,11 +64,11 @@ export function PostCardBody({ post, t, width, format }: { post: Ranking; t: Col
         <Text numberOfLines={2} style={{ fontFamily: font.bold, fontSize: story ? 24 : 20, lineHeight: story ? 28 : 24, letterSpacing: -0.7, color: t.fg, textAlign: 'center' }}>{item.title}</Text>
         <Text numberOfLines={1} style={{ fontFamily: font.medium, fontSize: 12, color: t.muted, marginTop: 3 }}>{item.artist}</Text>
       </View>
-      {!!post.subtitle && <Text numberOfLines={story ? 6 : 3} style={{ fontFamily: font.medium, fontSize: story ? 16 : 13, lineHeight: story ? 22 : 18, color: t.fg, textAlign: 'center', paddingHorizontal: 6 }}>“{post.subtitle}”</Text>}
+      {!!post.subtitle && <Text numberOfLines={3} style={{ fontFamily: font.medium, fontSize: story ? 16 : 13, lineHeight: story ? 22 : 18, color: t.fg, textAlign: 'center', paddingHorizontal: 6 }}>“{post.subtitle}”</Text>}
     </View>;
   }
   if (post.kind === 'pod') {
-    const tile = width * (story ? 0.36 : 0.27);
+    const tile = width * (story ? 0.30 : 0.27);
     const covers = post.items.slice(0, 4);
     const people = new Set(post.items.map((i) => i.addedBy).filter(Boolean)).size;
     return <View style={{ gap: story ? 18 : 12 }}>
@@ -84,10 +84,10 @@ export function PostCardBody({ post, t, width, format }: { post: Ranking; t: Col
       </Text>
     </View>;
   }
-  const rows = post.items.slice(0, story ? 7 : 5);
+  const rows = post.items.slice(0, 5);
   return <View>
     <Overline t={t}>{post.kind === 'moodboard' ? 'MOOD BOARD' : `TOP ${Math.min(rows.length, post.items.length)}`}</Overline>
-    <Text numberOfLines={3} style={{ fontFamily: font.bold, fontSize: 24, lineHeight: 28, letterSpacing: -0.9, color: t.fg, marginTop: 6 }}>{post.title}</Text>
+    <Text numberOfLines={2} style={{ fontFamily: font.bold, fontSize: 24, lineHeight: 28, letterSpacing: -0.9, color: t.fg, marginTop: 6 }}>{post.title}</Text>
     {post.kind === 'moodboard' ? <View style={{ marginTop: 14 }}><MoodGrid post={post} compact /></View>
       : <View style={{ marginTop: 14 }}>{rows.map((item, index) => <Row key={item.id} item={item} index={index} t={t} width={width} first={index === 0} />)}</View>}
   </View>;
@@ -98,7 +98,7 @@ function TakeShareBody({ post, t, width, format }: { post: Ranking; t: Colors; w
   const compact = width < 260 && format === 'post';
   const gap = compact ? 8 : 12;
   const rowHeight = Math.max(width * 0.14, compact ? 38 : 46);
-  const textBudget = Math.max(30, (width + 44) * aspect[format] - 110 - 14 - post.items.length * rowHeight - (post.items.length + 1) * gap);
+  const textBudget = Math.max(30, (format === 'story' ? 366 : 342) - 14 - post.items.length * rowHeight - (post.items.length + 1) * gap);
   const [textSize, setTextSize] = useState(compact ? 12 : post.title.length > 180 ? 15 : 21);
   return <View style={{ gap }}>
     <Text style={{ fontFamily: font.monoBold, fontSize: 10, color: t.accent }}>{post.poll ? 'THIS OR THAT' : 'HOT TAKE'}</Text>
@@ -110,18 +110,18 @@ function TakeShareBody({ post, t, width, format }: { post: Ranking; t: Colors; w
   </View>;
 }
 
-export function postFooter(post: Ranking, format: Format) {
+export function postFooter(post: Ranking, _format: Format) {
   if (post.kind === 'take') return post.poll ? 'Cast your vote in Riffs' : 'What’s your take?';
   if (post.kind === 'review') return 'What would you give it?';
   if (post.kind === 'pod') return post.open ? 'Add yours in Riffs' : 'Make your own pod in Riffs';
-  const shown = format === 'story' ? 7 : 5;
+  const shown = 5;
   return `${post.items.length > shown && post.kind !== 'moodboard' ? `+ ${post.items.length - shown} more · ` : ''}What’s your order?`;
 }
 
 export function TopFiveBody({ title, ratings, t, width }: { title: string; ratings: Rating[]; t: Colors; width: number }) {
   return <View>
     <Overline t={t}>TOP 5</Overline>
-    <Text numberOfLines={3} style={{ fontFamily: font.bold, fontSize: 24, lineHeight: 28, letterSpacing: -0.9, color: t.fg, marginTop: 6 }}>{title}</Text>
+    <Text numberOfLines={2} style={{ fontFamily: font.bold, fontSize: 24, lineHeight: 28, letterSpacing: -0.9, color: t.fg, marginTop: 6 }}>{title}</Text>
     <View style={{ marginTop: 14 }}>
       {ratings.map((r, index) => <Row key={r.item.id} item={r.item} index={index} t={t} width={width} score={r.score} first={index === 0} />)}
     </View>
@@ -132,57 +132,87 @@ export function TopFiveBody({ title, ratings, t, width }: { title: string; ratin
  * Template and format pickers, the live card, and the share/download actions. `children` renders the
  * card body for the chosen template; the studio supplies the brand frame around it.
  */
-export function ShareStudio({ handle, filename, footer, link, note, children }: {
-  handle: string; filename: string; footer: string | ((format: Format) => string); link?: { message: string; url: string }; note: string;
+export function ShareStudio({ handle, filename, footer, link, note, children, scan = true }: {
+  handle: string; filename: string; footer: string | ((format: Format) => string); link?: { message: string; url: string }; note: string; scan?: boolean;
   children: (t: Colors, width: number, format: Format) => React.ReactNode;
 }) {
   const { c } = useTheme();
-  const { setNotice } = useApp();
   const [template, setTemplate] = useState<Template>('night');
-  const [format, setFormat] = useState<Format>('post');
-  const [sharing, setSharing] = useState(false);
-  const card = useRef<React.ComponentRef<typeof ViewShot>>(null);
+  const [format, setFormat] = useState<Format>('story');
+  const [sharing, setSharing] = useState('');
+  const [status, setStatus] = useState('');
+  const [qr, setQr] = useState(true);
+  const card = useRef<View>(null);
   const screen = useWindowDimensions();
-  // Fit the card on screen at either shape, leaving room for the controls and footer buttons.
-  const width = Math.round(Math.min(screen.width - 56, 340, Math.max(220, (screen.height - 330) / aspect[format])));
-  const height = Math.round(width * aspect[format]);
+  const story = format === 'story';
+  const height = story ? 640 : 450;
+  const scale = Math.min(1, (screen.width - 50) / 360, Math.max(212, screen.height - (screen.height < 710 ? 354 : 405)) / height);
   const t = templates[template];
   const web = Platform.OS === 'web';
-
-  const shareImage = async () => {
-    if (!card.current?.capture) return;
-    setSharing(true);
+  const downloadOnly = web && (typeof navigator === 'undefined' || !navigator.share);
+  const canScan = scan && !!link && /^https?:\/\//.test(link.url) && link.url.length < 500;
+  const withCode = canScan && qr && story;
+  const local = link && /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/)/.test(link.url);
+  async function exportImage(action: 'save' | 'share' | 'instagram') {
+    if (!card.current || sharing) return;
+    setSharing(action); setStatus('');
     try {
-      const uri = await card.current.capture();
-      if (web) { const a = document.createElement('a'); a.href = uri; a.download = `${filename}.png`; a.click(); return; }
-      if (!await Sharing.isAvailableAsync()) throw new Error('Sharing is unavailable on this device.');
-      await Sharing.shareAsync(uri, { mimeType: 'image/png', dialogTitle: 'Share to your story or feed', UTI: 'public.png' });
-      haptic.success();
-    } catch (e) { setNotice(errorMessage(e)); }
-    finally { setSharing(false); }
-  };
-
-  return <View style={{ gap: space.md }}>
-    <Segmented value={template} onChange={setTemplate} style={{ marginTop: space.sm }} options={[{ value: 'night', label: 'Night' }, { value: 'paper', label: 'Paper' }, { value: 'red', label: 'Red' }]} />
-    <Segmented value={format} onChange={setFormat} options={[{ value: 'post', label: 'Post 4:5', icon: 'square-outline' }, { value: 'story', label: 'Story 9:16', icon: 'phone-portrait-outline' }]} />
-    <View style={{ alignItems: 'center', marginTop: space.md }}>
-      <View style={[{ borderRadius: radius.lg, ...curve }, shadow(c, 3)]}>
-        <ViewShot ref={card} options={{ format: 'png', quality: 1, result: web ? 'data-uri' : 'tmpfile', ...exportSize[format] }} style={{ width, height, borderRadius: radius.lg, overflow: 'hidden' }}>
-          <View collapsable={false} style={{ backgroundColor: t.bg, width, height, padding: 22, justifyContent: 'space-between' }}>
-            <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' }}>
-              <Wordmark color={t.fg} accent={t.accent} />
-              <Text numberOfLines={1} style={{ fontFamily: font.medium, fontSize: 10, color: t.muted, flexShrink: 1, marginLeft: 8 }}>{handle}</Text>
-            </View>
-            <View style={{ flex: 1, justifyContent: 'center', paddingVertical: 14 }}>{children(t, width - 44, format)}</View>
-            <Text numberOfLines={1} style={{ fontFamily: font.medium, fontSize: 10, color: t.muted }}>{typeof footer === 'function' ? footer(format) : footer}</Text>
+      const result = await exportCard(card.current, height, filename, action);
+      setStatus(result); if (result) haptic.success();
+    } catch (e) {
+      setStatus(action === 'instagram' ? 'Couldn’t open Instagram. Save the image and add it to your Story from Photos.' : errorMessage(e));
+    } finally { setSharing(''); }
+  }
+  const shareLabel = story ? 'Share Story' : 'Share image';
+  const instagram = story && canSendStory;
+  return <View style={{ gap: 12, paddingBottom: space.lg }}>
+    <View pointerEvents={sharing ? 'none' : 'auto'} style={{ gap: 10 }}>
+      <Segmented value={format} onChange={value => { setFormat(value); setStatus(''); }} options={[{ value: 'story', label: 'Story 9:16', icon: 'phone-portrait-outline' }, { value: 'post', label: 'Post 4:5', icon: 'square-outline' }]} />
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: screen.width < 360 ? 8 : 14 }}>
+        {(Object.keys(templates) as Template[]).map(name => <Tap key={name} accessibilityLabel={name + ' theme'} accessibilityState={{ selected: template === name }} onPress={() => setTemplate(name)}
+          style={{ width: 38, height: 38, justifyContent: 'center', alignItems: 'center', borderRadius: 19, borderColor: template === name ? c.text : c.hairline, borderWidth: 2 }}>
+          <View style={{ backgroundColor: templates[name].bg, width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center' }}>
+            <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: templates[name].accent }} />
           </View>
-        </ViewShot>
+        </Tap>)}
+        {story && canScan && <Button size="sm" label={qr ? 'QR on' : 'QR off'} icon="qr-code-outline" variant="secondary" onPress={() => setQr(v => !v)} />}
       </View>
     </View>
-    <T v="footnote" tone="secondary" center style={{ paddingHorizontal: space.lg }}>{note}</T>
-    <View style={{ gap: space.sm, marginTop: space.sm }}>
-      <Button label={web ? 'Download image' : 'Share image'} icon={web ? 'download-outline' : 'share-outline'} loading={sharing} onPress={() => void shareImage()} />
-      {link && <Button label="Share link" icon="link" variant="secondary" onPress={() => void shareLink(link.message, link.url).then((r) => { if (r === 'copied') setNotice('Link copied.'); }).catch((e) => setNotice(errorMessage(e)))} />}
+    <View style={{ height: height * scale, alignItems: 'center', justifyContent: 'center' }}>
+      <View style={[{ width: 360, height, transform: [{ scale }], backgroundColor: t.bg, borderRadius: 16, ...curve }, shadow(c, 3)]}>
+        <View style={{ borderRadius: 16, overflow: 'hidden' }}>
+          <View ref={card} collapsable={false} style={{ backgroundColor: t.bg, width: 360, height, paddingHorizontal: 23, paddingTop: story ? 68 : 21, paddingBottom: story ? 82 : 19, overflow: 'hidden' }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Wordmark color={t.fg} accent={t.accent} size={22} />
+              <Text numberOfLines={1} style={{ fontFamily: font.bold, fontSize: 13, color: t.fg, flexShrink: 1, marginLeft: 8 }}>{handle}</Text>
+            </View>
+            <View style={{ flex: 1, justifyContent: 'center', overflow: 'hidden' }}>{children(t, 314, format)}</View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', borderTopWidth: 1, borderColor: t.rule, paddingTop: 10, gap: 10 }}>
+              <View style={{ flex: 1 }}>
+                <Text numberOfLines={2} style={{ fontFamily: font.bold, fontSize: 13, color: t.fg }}>{typeof footer === 'function' ? footer(format) : footer}</Text>
+                {withCode && <Text style={{ color: t.accent, fontFamily: font.bold, fontSize: 11, marginTop: 5 }}>Scan to open on Riffs ↗</Text>}
+              </View>
+              {withCode && link && <ScanCode url={link.url} />}
+            </View>
+          </View>
+        </View>
+      </View>
     </View>
+    {!!status && <T center accessibilityLiveRegion="polite" v="subhead" weight="semibold">{status}</T>}
+    <T center v="footnote" tone="secondary">{note}</T>
+    <Button label={instagram ? 'Open Instagram Stories' : downloadOnly ? 'Download image' : shareLabel}
+      icon={instagram ? 'logo-instagram' : downloadOnly ? 'download-outline' : 'share-outline'}
+      loading={!!sharing} onPress={() => void exportImage(instagram ? 'instagram' : downloadOnly ? 'save' : 'share')} />
+    <View style={{ flexDirection: 'row', gap: 8 }}>
+      {!downloadOnly && <Button label={web ? 'Download' : 'Save image'} disabled={!!sharing} variant="secondary" size="md" style={{ flex: 1 }} onPress={() => void exportImage('save')} />}
+      {link && <Button label={story ? 'Copy sticker link' : 'Copy link'} icon="copy-outline" variant="secondary" size="md" style={{ flex: 1.4 }} onPress={() => void copySticker(link.url).then(() => setStatus(story ? 'Link copied. Paste it into Instagram’s Link sticker.' : 'Link copied.')).catch(() => setStatus('Select the link below to copy it.'))} />}
+    </View>
+    {link && <>
+      {story && <T v="footnote" tone="secondary" center>In Instagram, add a Link sticker to your Story and paste the copied URL.</T>}
+      <T selectable center numberOfLines={3} v="caption" tone="secondary">{link.url}</T>
+      {local && <T v="caption" center tone="secondary">Local preview · This link and QR work on this computer only.</T>}
+      <Button label="Share link" variant="plain" icon="link" onPress={() => void shareLink(link.message, link.url).then(r => { if (r === 'copied') setStatus('Link copied.'); }).catch(e => setStatus(errorMessage(e)))} />
+    </>}
+    {instagram && <Button label="Other apps" variant="plain" onPress={() => void exportImage('share')} />}
   </View>;
 }

@@ -8,9 +8,10 @@ import { Screen } from '../ui/components';
 import { useTask } from '../ui/forms';
 import { MusicPicker } from '../ui/MusicPicker';
 import { Avatar, Button, Card, IconButton, T } from '../ui/primitives';
-import { space } from '../ui/theme';
+import { space, useTheme } from '../ui/theme';
 
 export default function Onboarding() {
+  const { c } = useTheme();
   const { user, people, posts, ratings, following, toggleFollow, completeOnboarding, rememberItem, spotifyConnected } = useApp();
   const [step, setStep] = useState(0), [artists, setArtists] = useState<MusicItem[]>(user?.favoriteArtists || []), [picking, setPicking] = useState(false);
   const { busy, run } = useTask();
@@ -23,9 +24,12 @@ export default function Onboarding() {
     <Button label={step === 2 ? 'Start exploring' : 'Continue'} loading={busy} onPress={() => void run(async () => { if (step === 2) await finish(); else { await completeOnboarding(artists, false); setStep(step + 1); } })} />
     <Button label="Finish later" variant="plain" size="md" disabled={busy} onPress={() => void run(finish)} />
   </View>}>
+    <View style={{ flexDirection: 'row', gap: 6, marginBottom: space.md }}>
+      {[0, 1, 2].map(n => <View key={n} style={{ height: 5, flex: 1, borderRadius: 4, backgroundColor: n <= step ? c.accentFill : c.fillStrong }} />)}
+    </View>
     <T v="caption" tone="secondary" style={{ marginBottom: space.sm }}>Step {step + 1} of 3</T>
-    <T v="largeTitle">{['Who’s always in your rotation?', 'Put your taste on record.', 'Bring your people closer.'][step]}</T>
-    <T v="body" tone="secondary" style={{ marginTop: space.md, marginBottom: space.xl }}>{['Choose up to eight favourite artists. You can change them later in Settings.', 'Rate three songs or albums to unlock taste matches. Ratings express your opinion; they don’t imply listening history.', 'Follow a few listeners to fill your Following feed. These suggestions use the music people actually posted.'][step]}</T>
+    <T v="largeTitle">{['Who’s always in your rotation?', 'Rate three favourites', 'Find your first follows'][step]}</T>
+    <T v="body" tone="secondary" style={{ marginTop: space.md, marginBottom: space.xl }}>{['Choose up to eight favourite artists. You can change them later in Settings.', 'Choose songs or albums you know. Your ratings help us find people with similar taste.', 'Follow listeners to see their posts on Home.'][step]}</T>
     {step === 0 ? <>
       <View style={{ gap: space.md }}>{artists.map((item) => <View key={item.id} style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm }}><T v="headline" style={{ flex: 1 }}>{item.title}</T><IconButton label={`Remove ${item.title}`} icon="close" size={48} onPress={() => setArtists((list) => list.filter((pick) => pick.id !== item.id))} /></View>)}</View>
       <Button label={artists.length ? 'Add another artist' : 'Choose artists'} icon="add" variant="secondary" disabled={artists.length >= 8} onPress={() => setPicking(true)} style={{ marginTop: space.lg }} />

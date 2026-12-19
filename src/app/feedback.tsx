@@ -11,9 +11,9 @@ import { Button, Card, Chips, EmptyState, T, TextField } from '../ui/primitives'
 import { space } from '../ui/theme';
 
 const topics = [
-  { value: 'bug', label: 'Something broke' },
-  { value: 'idea', label: 'An idea' },
-  { value: 'love', label: 'Something I love' },
+  { value: 'bug', label: 'Bug' },
+  { value: 'idea', label: 'Idea' },
+  { value: 'love', label: 'Praise' },
   { value: 'confusing', label: 'Confusing' },
 ] as const;
 type Topic = (typeof topics)[number]['value'];

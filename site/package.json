@@ -6,10 +6,10 @@
   "scripts": {
     "dev": "next dev -p 3005",
     "build": "next build",
-    "start": "next start -p 3005"
+    "start": "serve out -l tcp://127.0.0.1:3005"
   },
   "dependencies": {
-    "next": "16.4.2",
+    "next": "16.5.3",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
@@ -17,6 +17,7 @@
     "@types/node": "^24.0.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
+    "serve": "^14.2.8",
     "typescript": "^5.9.0"
   }
 }

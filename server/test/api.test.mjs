@@ -162,6 +162,7 @@ test('Spotify PKCE, encrypted tokens, playlist paging, refresh, denial, and one-
   const { request, account, db, key } = await fixture(t, async (url, opts) => {
     if (url.includes('/api/token')) { exchanged++; const params = new URLSearchParams(opts.body); if (params.get('grant_type') === 'authorization_code') assert.ok(params.get('code_verifier').length >= 43); return Response.json({ access_token: 'secret-access-token', refresh_token: 'secret-refresh-token', expires_in: 3600 }); }
     assert.equal(opts.headers.Authorization, 'Bearer secret-access-token');
+    if (url.includes('/me/player/currently-playing')) return Response.json({ is_playing: true, item: { type: 'track', id: 'x', name: 'Reckoner', artists: [{ name: 'Radiohead' }], album: { images: [] } } });
     if (url.includes('/items')) return Response.json({ items: [{ item: { id: 'x', type: 'track', name: 'Reckoner', artists: [{ name: 'Radiohead' }], album: { images: [], name: 'In Rainbows' }, external_urls: { spotify: 'https://open.spotify.com/track/x' } } }, { item: null }], next: null });
     if (url.includes('/me/playlists')) return Response.json({ items: [{ id: '1234567890123456789012', name: 'Radiohead', items: { total: 1 } }], next: null });
     return Response.json({ tracks: { items: [] } });
@@ -181,6 +182,7 @@ test('Spotify PKCE, encrypted tokens, playlist paging, refresh, denial, and one-
   assert.ok(!stored.credentials.includes('secret-access-token'));
   assert.equal(decrypt(stored.credentials, key).refresh_token, 'secret-refresh-token');
   assert.equal((await request('/me', { token: alice.token })).data.spotifyConnected, true);
+  assert.equal((await request('/spotify/current', { token: alice.token })).data.item.title, 'Reckoner');
   assert.equal((await request('/spotify/playlists', { token: alice.token })).data.items[0].count, 1);
   const tracks = await request('/spotify/playlists/1234567890123456789012', { token: alice.token });
   assert.equal(tracks.data.items[0].title, 'Reckoner'); assert.equal(tracks.data.items.length, 1);

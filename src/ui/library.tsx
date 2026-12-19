@@ -8,8 +8,8 @@ export function SaveItemButton({ item, compact = false }: { item: MusicItem; com
   const { user, savedItems, toggleSavedItem } = useApp(), { busy, run } = useTask();
   const saved = savedItems.some((pick) => pick.id === item.id);
   const onPress = () => user ? void run(() => toggleSavedItem(item)) : router.push('/auth');
-  return compact ? <IconButton icon={saved ? 'bookmark' : 'bookmark-outline'} label={`${saved ? 'Remove' : 'Save'} ${item.title} ${saved ? 'from' : 'to'} Listen later`} size={44} disabled={busy} onPress={onPress} />
-    : <Button label={saved ? 'Saved to Listen later' : 'Listen later'} icon={saved ? 'bookmark' : 'bookmark-outline'} variant="secondary" size="md" disabled={busy} onPress={onPress} />;
+  return compact ? <IconButton icon={saved ? 'bookmark' : 'bookmark-outline'} label={`${saved ? 'Remove' : 'Save'} ${item.title} ${saved ? 'from' : 'to'} Library`} size={44} disabled={busy} onPress={onPress} />
+    : <Button label={saved ? 'Saved to library' : 'Save for later'} icon={saved ? 'bookmark' : 'bookmark-outline'} variant="secondary" size="md" disabled={busy} onPress={onPress} />;
 }
 export function SavePostRow({ id }: { id: string }) {
   const { user, savedPostIds, toggleSavedPost } = useApp(), { busy, run } = useTask();

@@ -41,7 +41,7 @@ export default function PodScreen() {
     footer={user ? <View style={{ gap: space.sm }}>
       {!title.trim() && <T v="footnote" tone="secondary" center>Name your pod to publish it.</T>}
       <Button label={editing ? 'Save changes' : 'Publish pod'} iconRight="arrow-up" loading={busy} disabled={!title.trim()} onPress={() => void run(publish)} />
-    </View> : <Button label="Sign in to publish" onPress={() => router.push('/auth')} />}>
+    </View> : <Button label="Sign in to publish" onPress={() => router.push({ pathname: '/auth', params: { mode: 'login' } })} />}>
     <TextInput accessibilityLabel="Pod name" value={title} onChangeText={setTitle} placeholder="Name your pod" placeholderTextColor={c.tertiary} selectionColor={c.accent} multiline maxLength={100} maxFontSizeMultiplier={1.4}
       style={[type.title1, s.titleInput, { color: c.text }, noOutline]} />
     <TextInput accessibilityLabel="Pod description" value={subtitle} onChangeText={setSubtitle} placeholder="What belongs here? (optional)" placeholderTextColor={c.tertiary} selectionColor={c.accent} maxLength={300} maxFontSizeMultiplier={1.4}

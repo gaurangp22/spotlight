@@ -5,7 +5,7 @@ import { StatusBar } from 'expo-status-bar';
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import ViewShot from 'react-native-view-shot';
+import ViewShot, { releaseCapture } from 'react-native-view-shot';
 import { compose, isAvailable } from '../../modules/video-overlay';
 import { allKinds, categories, formatScore, scoreColor } from '../lib/categories';
 import { errorMessage } from '../lib/api';
@@ -17,9 +17,10 @@ import { goBack, Loading, Screen } from '../ui/components';
 import { useTask } from '../ui/forms';
 import { haptic } from '../ui/haptics';
 import { MusicPicker } from '../ui/MusicPicker';
+import { usePreview } from '../ui/preview';
 import { ReviewCard } from '../ui/reelCards';
 import { Backdrop } from '../ui/reelMedia';
-import { LayoutControls, LayoutGestures, useCardLayout } from '../ui/videoLayout';
+import { CardLayout, LayoutControls, LayoutGestures, useCardLayout, viewShotPixels } from '../ui/videoLayout';
 import { Artwork, Button, Card, EmptyState, IconButton, Ionicons, SectionHeader, Segmented, T, Tap, TextField } from '../ui/primitives';
 import { curve, font, radius, space, useTheme } from '../ui/theme';
 
@@ -35,6 +36,7 @@ export default function VideoReviewScreen() {
   const screen = useWindowDimensions();
   const params = useLocalSearchParams<{ itemId?: string; reactTo?: string }>();
   const { user, itemFor, ratingFor, spotifyConnected, setNotice, allRankings, loadPost } = useApp();
+  const preview = usePreview();
   const { busy, run } = useTask();
   // Reacting to someone else's public review: their card goes in the video, with your score under it.
   const original = params.reactTo ? allRankings.find((post) => post.id === params.reactTo) : undefined;
@@ -45,8 +47,9 @@ export default function VideoReviewScreen() {
   const [score, setScore] = useState(() => (start ? ratingFor(start.id)?.score : undefined) ?? 8);
   const [showMine, setShowMine] = useState(true);
   const [caption, setCaption] = useState('');
-  const [layout, setLayout] = useCardLayout('review');
+  const [layout, setLayout, flushLayout] = useCardLayout('review');
   const [picking, setPicking] = useState(false);
+  const [galleryOpen, setGalleryOpen] = useState(false);
   const [stage, setStage] = useState<Stage>('setup');
   const [facing, setFacing] = useState<CameraType>('front');
   const [sound, setSound] = useState(false);
@@ -63,16 +66,23 @@ export default function VideoReviewScreen() {
   const still = useRef<React.ComponentRef<typeof ViewShot>>(null);
   // Set when the camera is closed mid-recording, so the clip that finishes saving is thrown away.
   const discard = useRef(false);
+  const recordingRef = useRef(false);
+  const photoOutputRef = useRef<string | null>(null);
 
   // The recording is 9:16, so the stage is too: what's on screen is exactly what gets saved.
-  const stageWidth = Math.floor(Math.min(screen.width, (screen.height - insets.top - insets.bottom - 132) * 9 / 16));
+  const stageWidth = Math.max(120, Math.floor(Math.min(screen.width, (screen.height - insets.top - insets.bottom - 132) * 9 / 16)));
   const stageHeight = Math.round(stageWidth * 16 / 9);
+  const captureWidth = viewShotPixels(1080), captureHeight = viewShotPixels(1920);
 
   useEffect(() => {
     if (!recording) return;
     const timer = setInterval(() => setElapsed((v) => Math.min(MAX_SECONDS, v + 1)), 1000);
     return () => clearInterval(timer);
   }, [recording]);
+  useEffect(() => () => {
+    if (recordingRef.current) { discard.current = true; camera.current?.stopRecording(); }
+    if (photoOutputRef.current) { releaseCapture(photoOutputRef.current); photoOutputRef.current = null; }
+  }, []);
   // Opened from a link before the review was in memory: fetch it.
   const reactTo = params.reactTo;
   useEffect(() => { if (reactTo && !original) loadPost(reactTo).catch((e) => setNotice(errorMessage(e))); }, [reactTo, original, loadPost, setNotice]);
@@ -95,13 +105,20 @@ export default function VideoReviewScreen() {
       reply={showMine ? { name: user?.name || 'You', handle: user?.handle || '@you', avatar: user?.avatar, score } : undefined} />
     : <ReviewCard item={target} score={score} take={caption} name={user?.name || 'You'} handle={user?.handle || '@you'} avatar={user?.avatar} width={width} layout={layout} />;
 
+  const clearOutput = () => {
+    if (photoOutputRef.current) { releaseCapture(photoOutputRef.current); photoOutputRef.current = null; }
+    setOutput(null);
+  };
+  const changeLayout = (next: CardLayout) => { setLayout(next); clearOutput(); };
+
   const openCamera = () => run(async () => {
     const permission = cameraPermission?.granted ? cameraPermission : await requestCamera();
     if (!permission.granted) {
       if (!permission.canAskAgain) { setNotice('Camera access is off for Riffs. Turn it on in Settings to record.'); await Linking.openSettings(); }
       return;
     }
-    setOutput(null); setClip(null); setReady(false); setStage('camera');
+    preview.stop();
+    clearOutput(); setClip(null); setReady(false); setStage('camera');
   });
 
   const toggleSound = () => run(async () => {
@@ -114,20 +131,27 @@ export default function VideoReviewScreen() {
 
   const record = async () => {
     if (!camera.current || !ready || recording) return;
-    haptic.press(); setElapsed(0); setRecording(true); discard.current = false;
+    preview.stop();
+    haptic.press(); setElapsed(0); setRecording(true); recordingRef.current = true; discard.current = false;
     try {
       const result = await camera.current.recordAsync({ maxDuration: MAX_SECONDS });
-      if (result?.uri && !discard.current) { setClip({ uri: result.uri, kind: 'video' }); setOutput(null); setStage('preview'); haptic.success(); }
+      if (result?.uri && !discard.current) { setClip({ uri: result.uri, kind: 'video' }); clearOutput(); setStage('preview'); haptic.success(); }
     } catch (error) {
       haptic.warn();
       setNotice(/no valid data|too short|stopped before/i.test(errorMessage(error)) ? 'That was too quick to save. Hold on for at least a second.' : errorMessage(error));
-    } finally { setRecording(false); }
+    } finally { recordingRef.current = false; setRecording(false); }
   };
   const stop = () => { haptic.press(); camera.current?.stopRecording(); };
   const fromGallery = () => run(async () => {
-    const picked = await pickMedia(MAX_SECONDS);
-    if (!picked) return;
-    setClip(picked); setOutput(null); setStage('preview');
+    preview.stop();
+    setGalleryOpen(true);
+    try {
+      const picked = await pickMedia(MAX_SECONDS);
+      if (!picked) return;
+      setClip(picked); clearOutput(); setStage('preview');
+    } finally {
+      setGalleryOpen(false);
+    }
   });
 
   /** Burns the card onto the clip once (or captures photo and card together), then reuses the file for both Save and Share. */
@@ -136,14 +160,19 @@ export default function VideoReviewScreen() {
     if (clip?.kind === 'photo') {
       if (!still.current?.capture) throw new Error('Pick a photo first.');
       const image = await still.current.capture();
+      photoOutputRef.current = image;
       setOutput(image);
       return image;
     }
     if (!clip || !overlay.current?.capture) throw new Error('Record your review first.');
     const card = await overlay.current.capture();
-    const video = await compose(clip.uri, card);
-    setOutput(video);
-    return video;
+    try {
+      const video = await compose(clip.uri, card);
+      setOutput(video);
+      return video;
+    } finally {
+      releaseCapture(card);
+    }
   };
   const save = () => run(async () => {
     const file = await produce();
@@ -223,7 +252,7 @@ export default function VideoReviewScreen() {
   </Screen>;
 
   // Camera and preview share one dark stage with the overlay drawn on top of it.
-  const overlayLayer = item && <ViewShot ref={overlay} options={{ format: 'png', quality: 1, result: 'tmpfile', width: 1080, height: 1920 }}
+  const overlayLayer = item && <ViewShot ref={overlay} options={{ format: 'png', quality: 1, result: 'tmpfile', width: captureWidth, height: captureHeight }}
     style={[StyleSheet.absoluteFill, { backgroundColor: 'transparent' }]}>
     <View collapsable={false} style={StyleSheet.absoluteFill}>{reelCard(item, stageWidth)}</View>
   </ViewShot>;
@@ -231,24 +260,25 @@ export default function VideoReviewScreen() {
   return <View style={{ flex: 1, backgroundColor: '#000000', paddingTop: insets.top, paddingBottom: Math.max(insets.bottom, space.md) }}>
     <StatusBar style="light" />
     <View style={{ width: stageWidth, height: stageHeight, alignSelf: 'center', borderRadius: stageWidth < screen.width ? radius.lg : 0, overflow: 'hidden', backgroundColor: '#111111' }}>
-      <ViewShot ref={still} options={{ format: 'jpg', quality: 0.92, result: 'tmpfile', width: 1080, height: 1920 }} style={StyleSheet.absoluteFill}>
+      <ViewShot ref={still} options={{ format: 'jpg', quality: 0.92, result: 'tmpfile', width: captureWidth, height: captureHeight }} style={StyleSheet.absoluteFill}>
         <View collapsable={false} style={StyleSheet.absoluteFill}>
           {/* Front-camera clips are saved mirrored, the way the preview showed them, so nothing flips after recording. */}
-          {stage === 'camera' ? <CameraView ref={camera} style={StyleSheet.absoluteFill} facing={facing} mirror={facing === 'front'} mode="video" mute={!sound} videoQuality="1080p"
+          {stage === 'camera' ? <CameraView ref={camera} style={StyleSheet.absoluteFill} active={!galleryOpen} facing={facing} mirror={facing === 'front'} mode="video" mute={!sound} videoQuality="1080p"
             onCameraReady={() => setReady(true)} onMountError={(e) => setNotice(e.message)} />
-            : clip ? <Backdrop media={clip} /> : null}
+            : clip ? <Backdrop media={clip} paused={busy} /> : null}
           {overlayLayer}
         </View>
       </ViewShot>
-      <LayoutGestures layout={layout} onChange={setLayout} width={stageWidth} height={stageHeight} enabled={!recording && !busy} />
+      <LayoutGestures layout={layout} onChange={changeLayout} onCommit={flushLayout} width={stageWidth} height={stageHeight} enabled={!recording && !busy} />
       <View style={styles.topBar}>
-        <IconButton icon="close" label="Close" onPress={() => { if (recording) { discard.current = true; stop(); } setStage('setup'); }} size={40} tone="white" filled={false} />
+        <IconButton icon="close" label="Close" onPress={() => { if (recordingRef.current) { discard.current = true; stop(); } clearOutput(); setStage('setup'); }} size={40} tone="white" filled={false} />
         {recording ? <View style={styles.timer}><View style={styles.dot} /><Text style={styles.timerText}>{seconds(elapsed)} / {seconds(MAX_SECONDS)}</Text></View> : <View />}
         {stage === 'camera' && !recording ? <View style={{ flexDirection: 'row', gap: space.xs }}>
           <Pressable accessibilityRole="switch" accessibilityState={{ checked: sound }} accessibilityLabel="Record sound" onPress={() => void toggleSound()} style={styles.pill}>
             <Ionicons name={sound ? 'mic' : 'mic-off'} size={16} color="#FFFFFF" /><Text style={styles.pillText}>{sound ? 'Sound on' : 'Sound off'}</Text>
           </Pressable>
-          <IconButton icon="camera-reverse-outline" label="Flip camera" size={40} tone="white" filled={false} onPress={() => { setReady(false); setFacing((v) => (v === 'front' ? 'back' : 'front')); }} />
+          {/* iOS fires onCameraReady only once per mount; only Android CameraX re-emits it on lens flip. */}
+          <IconButton icon="camera-reverse-outline" label="Flip camera" size={40} tone="white" filled={false} onPress={() => { if (Platform.OS === 'android') setReady(false); setFacing((v) => (v === 'front' ? 'back' : 'front')); }} />
         </View> : <View />}
       </View>
       {busy && stage === 'preview' && <View style={styles.busy}><ActivityIndicator color="#FFFFFF" /><Text style={styles.busyText}>Making your video…</Text></View>}
@@ -256,7 +286,7 @@ export default function VideoReviewScreen() {
 
     <View style={{ flex: 1, justifyContent: 'center', paddingHorizontal: space.xl }}>
       {stage === 'camera' ? <View style={{ alignItems: 'center', gap: space.sm }}>
-        {!recording && <LayoutControls layout={layout} onChange={setLayout} />}
+        {!recording && <LayoutControls layout={layout} onChange={changeLayout} />}
         <View style={styles.shutterRow}>
           {recording ? <View style={[styles.side, { backgroundColor: 'transparent' }]} /> : <Pressable accessibilityRole="button" accessibilityLabel="Use a photo or video from your gallery" disabled={busy}
             onPress={() => void fromGallery()} style={styles.side}>
@@ -270,9 +300,9 @@ export default function VideoReviewScreen() {
         </View>
         <Text style={styles.hint}>{recording ? 'Tap to stop' : ready ? 'Drag or pinch the card to place it, then record' : 'Starting camera…'}</Text>
       </View> : <View style={{ gap: space.sm }}>
-        {!busy && <LayoutControls layout={layout} onChange={setLayout} />}
+        {!busy && <LayoutControls layout={layout} onChange={changeLayout} />}
         <View style={{ flexDirection: 'row', gap: space.sm }}>
-          <Button label="Retake" icon="refresh" variant="secondary" size="md" style={{ flex: 1 }} disabled={busy} onPress={() => { setOutput(null); setReady(false); setStage('camera'); }} />
+          <Button label="Retake" icon="refresh" variant="secondary" size="md" style={{ flex: 1 }} disabled={busy} onPress={() => { clearOutput(); setReady(false); setStage('camera'); }} />
           <Button label="Save" icon="download-outline" size="md" style={{ flex: 1 }} disabled={busy} onPress={() => void save()} />
           <Button label="Share" icon="logo-instagram" variant="inverse" size="md" style={{ flex: 1 }} disabled={busy} onPress={() => void share()} />
         </View>

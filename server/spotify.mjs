@@ -1,3 +1,4 @@
+import { webSettings } from './web-origin.mjs';
 import { createHash } from 'node:crypto';
 import { decrypt, encrypt, digest, randomToken, fail } from './security.mjs';
 
@@ -7,7 +8,7 @@ export function spotifyService(db, key, fetcher = fetch) {
   // With a client secret, the server searches Spotify's catalog for everyone using its own app
   // token (client credentials), so people don't need to connect an account just to search.
   const clientSecret = process.env.SPOTIFY_CLIENT_SECRET;
-  let app = null;
+  let app = null, appPromise = null;
   const tokenUrl = 'https://accounts.spotify.com/api/token';
   const locks = new Map();
   async function exchange(params) {
@@ -34,16 +35,19 @@ export function spotifyService(db, key, fetcher = fetch) {
   }
   async function appToken() {
     if (app && app.expiresAt > Date.now() + 60000) return app.token;
-    app = (async () => {
-      const response = await fetcher(tokenUrl, {
-        method: 'POST', body: new URLSearchParams({ grant_type: 'client_credentials' }), signal: AbortSignal.timeout(15000),
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}` },
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || !data.access_token) fail(502, 'Spotify search is unavailable right now. Try again.');
-      return { token: data.access_token, expiresAt: Date.now() + data.expires_in * 1000 };
-    })();
-    try { app = await app; return app.token; } catch (error) { app = null; throw error; }
+    if (!appPromise) {
+      appPromise = (async () => {
+        const response = await fetcher(tokenUrl, {
+          method: 'POST', body: new URLSearchParams({ grant_type: 'client_credentials' }), signal: AbortSignal.timeout(15000),
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}` },
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.access_token) fail(502, 'Spotify search is unavailable right now. Try again.');
+        app = { token: data.access_token, expiresAt: Date.now() + data.expires_in * 1000 };
+        return app.token;
+      })().finally(() => { appPromise = null; });
+    }
+    return appPromise;
   }
   async function call(userId, path) {
     const token = userId ? await accessToken(userId) : await appToken();
@@ -53,7 +57,7 @@ export function spotifyService(db, key, fetcher = fetch) {
     if (response.status === 429) fail(429, `Spotify is busy. Try again in ${response.headers.get('retry-after') || 'a few'} seconds.`);
     if (response.status === 403) fail(403, 'Spotify denied access. Check that your account is allowed in the Spotify developer app.');
     if (!response.ok) fail(502, 'Spotify could not complete this request. Try reconnecting.');
-    return response.json();
+    return response.status === 204 ? null : response.json();
   }
   function item(track, kind = 'song') {
     if (kind === 'artist') return {
@@ -73,14 +77,14 @@ export function spotifyService(db, key, fetcher = fetch) {
     catalog: !!(clientId && clientSecret),
     async start(userId, returnUri) {
       if (!clientId || !redirectUri) fail(503, 'Spotify has not been configured on this server yet.');
-      const allowed = ['riffs://spotify-callback', 'marginmusic://spotify-callback', `${(process.env.WEB_APP_URL || 'http://localhost:8081').replace(/\/$/, '')}/spotify-callback`];
+      const allowed = ['riffs://spotify-callback', 'marginmusic://spotify-callback', `${webSettings().webApp}/spotify-callback`];
       if (!allowed.includes(returnUri)) fail(400, 'Unsupported Spotify return address.');
       const state = randomToken(), verifier = randomToken() + randomToken();
       await db.run('DELETE FROM oauth_states WHERE expires_at < ?', Date.now());
       await db.run('INSERT INTO oauth_states VALUES (?, ?, ?, ?, ?)', digest(state), userId, verifier, returnUri, Date.now() + 600000);
       const url = new URL('https://accounts.spotify.com/authorize');
       url.search = new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri,
-        response_type: 'code', state, scope: 'playlist-read-private playlist-read-collaborative user-top-read',
+        response_type: 'code', state, scope: 'playlist-read-private playlist-read-collaborative user-top-read user-read-currently-playing',
         code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url'),
       }).toString();
       return { url: url.toString() };
@@ -104,6 +108,10 @@ export function spotifyService(db, key, fetcher = fetch) {
       const data = await call(userId, `/search?${new URLSearchParams({ q: query, type, limit: '10' })}`);
       return (data[`${type}s`]?.items || []).filter((t) => t?.id).map((t) => item(t, type === 'track' ? 'song' : kind));
     },
+    async current(userId) {
+      const data = await call(userId, '/me/player/currently-playing');
+      return { item: data?.is_playing && data.item?.type === 'track' && data.item.id ? item(data.item) : null };
+    },
     async top(userId, type, range) {
       try {
         const data = await call(userId, `/me/top/${type}?${new URLSearchParams({ limit: '50', time_range: range })}`);
@@ -123,8 +131,19 @@ export function spotifyService(db, key, fetcher = fetch) {
       let link = String(input || '').trim();
       // Short share links (spotify.link/…) redirect to the full open.spotify.com address.
       if (/^https:\/\/spotify\.link\/[A-Za-z0-9]+$/.test(link)) {
-        const response = await fetcher(link, { redirect: 'follow', signal: AbortSignal.timeout(10000) }).catch(() => null);
-        link = response?.url || '';
+        let current = link;
+        for (let hops = 0; hops < 3 && /^https:\/\/spotify\.link\//.test(current); hops++) {
+          const response = await fetcher(current, { redirect: 'manual', signal: AbortSignal.timeout(10000) }).catch(() => null);
+          response?.body?.cancel?.().catch?.(() => {});
+          const loc = response?.headers?.get?.('location');
+          if (!loc) { current = response?.url && /^https:\/\/open\.spotify\.com\//.test(response.url) ? response.url : ''; break; }
+          try {
+            const next = new URL(loc, current);
+            if (next.protocol !== 'https:' || (next.hostname !== 'open.spotify.com' && next.hostname !== 'spotify.link')) { current = ''; break; }
+            current = next.toString();
+          } catch { current = ''; break; }
+        }
+        link = current;
       }
       const match = link.match(/^https:\/\/open\.spotify\.com\/(?:intl-[a-z-]+\/)?(track|album|playlist|artist)\/([A-Za-z0-9]{22})/) || link.match(/^spotify:(track|album|playlist|artist):([A-Za-z0-9]{22})$/);
       if (!match) fail(400, 'Paste a Spotify link to a song, album, playlist, or artist.');

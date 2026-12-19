@@ -1,6 +1,8 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { Text, View } from 'react-native';
+import { Text, useWindowDimensions, View } from 'react-native';
+import { forgetRound, lastRound, Round, saveRound } from '../lib/lastGame';
+import { pendingInvite } from '../lib/invite';
 import { api } from '../lib/api';
 import { useApp } from '../store/AppContext';
 import { goBack, Screen } from '../ui/components';
@@ -12,14 +14,30 @@ import { font, space, type, useTheme } from '../ui/theme';
 
 type Mode = 'login' | 'register' | 'forgot';
 const copy: Record<Mode, { title: string; text: string; cta: string }> = {
-  register: { title: 'Make yourself heard.', text: 'Rank what you love, remix your friends, and find out where you really disagree.', cta: 'Create account' },
-  login: { title: 'Back in rotation.', text: 'Sign in to pick up your rankings and conversations.', cta: 'Sign in' },
+  register: { title: 'Join Riffs', text: 'Rate music, share your top five and see who knows your taste.', cta: 'Create account' },
+  login: { title: 'Welcome back', text: 'Sign in to pick up your rankings and conversations.', cta: 'Sign in' },
   forgot: { title: 'Find your way back.', text: 'Enter your account email and we’ll send you a link to choose a new password.', cta: 'Send reset link' },
 };
 
 export default function AuthScreen() {
   const { c } = useTheme();
-  const params = useLocalSearchParams<{ mode?: string }>();
+  const compact = useWindowDimensions().height < 800;
+  const params = useLocalSearchParams<{ mode?: string; result?: string; friend?: string; post?: string; builder?: string }>();
+  const [round, setRound] = useState<Round | null>(null);
+  const [invite, setInvite] = useState('');
+  const [follow, setFollow] = useState(true);
+  useEffect(() => {
+    let active = true;
+    void Promise.all([lastRound(), pendingInvite()]).then(([game, friend]) => {
+      if (!active) return;
+      const current = game && String(game.time) === params.result ? game : null;
+      setRound(current);
+      setInvite(current?.handle.slice(1) || (params.result ? '' : friend || ''));
+    });
+    return () => { active = false; };
+  }, [params.result]);
+  const post = typeof params.post === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(params.post) ? params.post : '';
+  const friend = typeof params.friend === 'string' && /^[a-z0-9_]{3,24}$/.test(params.friend) ? params.friend : '';
   const { login, loginOtp, register, config } = useApp();
   const [mode, setMode] = useState<Mode>(params.mode === 'login' ? 'login' : 'register');
   const [email, setEmail] = useState(''), [password, setPassword] = useState('');
@@ -64,10 +82,23 @@ export default function AuthScreen() {
     if (invalid) { haptic.warn(); return; }
     if (mode === 'forgot') { const r = await api<{ message: string }>('/auth/forgot', { method: 'POST', body: { email: email.trim() } }); setMessage(r.message); return; }
     if (codeFlow && !challenge) { await sendCode(); return; }
-    if (mode === 'register') await register({ email: email.trim(), password, name: name.trim(), handle: cleanHandle, ...(codeFlow ? { challenge, code } : {}) });
-    else if (otp) await loginOtp(challenge, code);
-    else await login(email.trim(), password);
+    let owner: string;
+    if (mode === 'register') owner = await register({ ...(follow && invite ? { invite } : {}), email: email.trim(), password, name: name.trim(), handle: cleanHandle, ...(codeFlow ? { challenge, code } : {}) });
+    else if (otp) owner = await loginOtp(challenge, code);
+    else owner = await login(email.trim(), password);
     haptic.success();
+    if (round) {
+      await saveRound(round, owner);
+      await forgetRound();
+      router.dismissTo({ pathname: '/guess/[id]', params: { id: round.id, resume: String(round.time) } });
+      return;
+    }
+    if (post) { router.dismissTo({ pathname: '/ranking/[id]', params: { id: post } }); return; }
+    if (friend) { router.dismissTo({ pathname: '/join/[handle]', params: { handle: friend } }); return; }
+    if (params.builder === 'five' || params.builder === 'ranking') {
+      router.dismissTo({ pathname: '/builder', params: params.builder === 'five' ? { mode: 'five' } : {} });
+      return;
+    }
     if (mode === 'register') { router.replace('/onboarding'); return; }
     if (router.canGoBack()) router.back(); else router.replace('/(tabs)/profile');
   }
@@ -76,12 +107,17 @@ export default function AuthScreen() {
 
   return <Screen left={<IconButton icon="close" label="Close" onPress={goBack} size={36} />}
     footer={<Button label={cta} loading={busy} disabled={otp && config?.emailOtp === false} onPress={() => void run(submit)} />}>
-    <View style={{ paddingTop: space.lg, paddingBottom: space.xl }}>
-      <RiffsLogo size={64} />
-      <T v="title1" style={{ marginTop: space.xl }} accessibilityRole="header">{copy[mode].title}</T>
-      <T v="body" tone="secondary" style={{ marginTop: space.sm }}>{copy[mode].text}</T>
+    <View style={{ paddingTop: compact ? 4 : space.lg, paddingBottom: compact ? 12 : space.xl }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+      <RiffsLogo size={compact ? 36 : 44} />
+      <T v={compact ? 'title1' : 'largeTitle'} style={{ flex: 1 }} accessibilityRole="header">{round && mode !== 'forgot' ? 'Keep your result' : copy[mode].title}</T>
+      </View>
+      <T v={compact ? 'subhead' : 'body'} tone="secondary" style={{ marginTop: space.sm }}>{mode === 'forgot' ? copy[mode].text : round ? 'Return to ' + round.handle + '’s Top 5. Your score stays on this device unless you post it.' : post ? 'Come right back to this post to join the conversation.' : params.builder ? 'Your ranking is ready. Check your picks before publishing.' : copy[mode].text}</T>
+      {mode === 'register' && !!invite && <View style={{ marginTop: space.md }}>
+        <Button size="sm" variant="secondary" icon={follow ? 'checkmark-circle' : 'ellipse-outline'} label={(follow ? 'Following @' : 'Follow @') + invite + ' on signup'} onPress={() => setFollow(v => !v)} />
+      </View>}
     </View>
-    {mode !== 'forgot' && <Segmented value={mode} onChange={switchMode} style={{ marginBottom: space.xl }} options={[{ value: 'register', label: 'Create account' }, { value: 'login', label: 'Sign in' }]} />}
+    {mode !== 'forgot' && <Segmented value={mode} onChange={switchMode} style={{ marginBottom: compact ? 12 : space.xl }} options={[{ value: 'register', label: 'Create account' }, { value: 'login', label: 'Sign in' }]} />}
     {mode === 'login' && config?.emailOtp && <Segmented value={method} onChange={(next) => { if (busy) return; setMethod(next); resetCode(); setTouched(false); }} style={{ marginBottom: space.lg }} options={[{ value: 'password', label: 'Password' }, { value: 'otp', label: 'Email code' }]} />}
     {mode === 'register' && <>
       <TextField label="Name" value={name} onChangeText={setName} autoComplete="name" textContentType="name" maxLength={50} placeholder="How you’ll appear to others" error={show('name')} />

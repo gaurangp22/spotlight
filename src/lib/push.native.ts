@@ -1,7 +1,7 @@
 import Constants from 'expo-constants';
 import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
-import { router } from 'expo-router';
+import { router, useRootNavigationState } from 'expo-router';
 import { useEffect } from 'react';
 import { Platform } from 'react-native';
 import { api, apiSessionEpoch } from './api';
@@ -12,7 +12,7 @@ export async function registerPush(expectedEpoch = apiSessionEpoch()) {
   const checkSession = () => { if (apiSessionEpoch() !== expectedEpoch) throw new Error('Your account changed. Enable notifications again from the current account.'); };
   checkSession();
   if (!Device.isDevice) throw new Error('Push alerts need an installed app on a physical phone.');
-  if (Platform.OS === 'android') await Notifications.setNotificationChannelAsync('default', { name: 'Riffs activity', importance: Notifications.AndroidImportance.DEFAULT });
+  if (Platform.OS === 'android') await Notifications.setNotificationChannelAsync('default', { name: 'Riffs activity', importance: Notifications.AndroidImportance.HIGH });
   let permission = await Notifications.getPermissionsAsync();
   if (permission.status !== 'granted') permission = await Notifications.requestPermissionsAsync();
   if (permission.status !== 'granted') throw new Error('Notifications are disabled. Allow them in your device settings.');
@@ -26,6 +26,8 @@ export async function registerPush(expectedEpoch = apiSessionEpoch()) {
 }
 export function usePushNotifications() {
   const { user, config } = useApp(); const userId = user?.id;
+  const navState = useRootNavigationState();
+  const navReady = !!navState?.key;
   useEffect(() => {
     if (!userId || !config?.push || !Device.isDevice) return;
     let active = true; const epoch = apiSessionEpoch();
@@ -37,7 +39,7 @@ export function usePushNotifications() {
     return () => { active = false; };
   }, [userId, config?.push]);
   useEffect(() => {
-    if (!userId) return;
+    if (!userId || !navReady) return;
     const receive = (response: Notifications.NotificationResponse) => {
       const data = response.notification.request.content.data || {};
       if (typeof data.conversationId === 'string' && /^[a-zA-Z0-9-]+$/.test(data.conversationId)) router.push(`/messages/${data.conversationId}`);
@@ -48,5 +50,5 @@ export function usePushNotifications() {
     const response = Notifications.getLastNotificationResponse(); if (response) receive(response);
     const listener = Notifications.addNotificationResponseReceivedListener(receive);
     return () => listener.remove();
-  }, [userId]);
+  }, [userId, navReady]);
 }

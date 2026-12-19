@@ -22,15 +22,18 @@ export default function BuilderScreen() {
   const [picking, setPicking] = useState(false);
   const origin = allRankings.find((ranking) => ranking.id === draft.originId);
   const battle = mode === 'battle';
-  const missing = !draft.title.trim() ? 'Give your ranking a title to publish.' : draft.items.length < 2 ? 'Add at least two picks to publish.' : '';
+  const five = mode === 'five';
+  const missing = five && draft.items.length !== 5 ? 'Choose five picks to make a challenge.' :
+    five && draft.visibility !== 'public' ? 'Challenges need a public ranking.' : !draft.title.trim() ? 'Give your ranking a title to publish.' : draft.items.length < 2 ? 'Add at least two picks to publish.' : '';
 
   const onPublish = async () => {
     const ranking = await publish();
     haptic.success();
+    if (five) { router.replace({ pathname: '/share/[id]', params: { id: ranking.id, published: '1' } }); return; }
     // A new ranking opens with a short countdown reveal; an edit goes straight back to the list.
     router.replace(draft.editingId ? `/ranking/${ranking.id}` : { pathname: '/ranking/[id]', params: { id: ranking.id, reveal: '1' } });
   };
-  const title = draft.editingId ? 'Edit ranking' : battle ? 'Battle Mode' : 'New ranking';
+  const title = draft.editingId ? 'Edit ranking' : five ? 'Rank your top 5' : battle ? 'Battle Mode' : 'New ranking';
 
   return <Screen back title={title}
     right={<T v="caption" tone="tertiary">{draft.items.length || draft.title ? 'Saved' : ''}</T>}
@@ -38,10 +41,15 @@ export default function BuilderScreen() {
       {!!user && !!missing && <T v="footnote" tone="secondary" center>{missing}</T>}
       {user ? battle && draft.items.length >= 2 && !draft.editingId
         ? <Button label="Start the battle" icon="flash" onPress={() => router.push('/battle')} />
-        : <Button label={draft.editingId ? 'Save changes' : 'Publish'} iconRight="arrow-up" loading={busy} disabled={!!missing} onPress={() => void run(onPublish)} />
-        : <Button label="Sign in to publish" onPress={() => router.push('/auth')} />}
+        : <Button label={draft.editingId ? 'Save changes' : five ? 'Publish top 5' : 'Publish'} iconRight="arrow-up" loading={busy} disabled={!!missing} onPress={() => void run(onPublish)} />
+        : <Button label="Join to publish" onPress={() => router.push({ pathname: '/auth', params: { builder: five ? 'five' : 'ranking' } })} />}
     </View>}>
 
+    {five && <Card style={{ gap: 6, marginTop: space.sm }}>
+      <T v="headline">Can friends guess your order?</T>
+      <T v="subhead" tone="secondary">Rank five picks, best first. Your list will be public. Share the challenge after publishing.</T>
+      <View style={{ flexDirection: 'row', gap: 5 }}>{[0,1,2,3,4].map(i => <View key={i} style={{ flex: 1, height: 5, borderRadius: 4, backgroundColor: draft.items[i] ? c.accentFill : c.fillStrong }} />)}</View>
+    </Card>}
     {origin && <View style={s.remix}><Ionicons name="git-branch-outline" size={15} color={c.accent} /><T v="footnote" weight="semibold" tone="accent">Your version of {origin.author}’s ranking</T></View>}
     {battle && !draft.editingId && <Card style={{ marginTop: space.sm, flexDirection: 'row', gap: space.md }}>
       <Ionicons name="flash" size={20} color={c.accent} />
@@ -68,22 +76,22 @@ export default function BuilderScreen() {
           <IconButton icon="close" label={`Remove ${item.title}`} filled={false} size={30} tone="tertiary" onPress={() => removeMusic(item.id)} />
         </View>
       </Animated.View>)}
-    </Card> : <Card><EmptyState icon="musical-notes" title="Every list starts somewhere" text="Add a few songs, albums, or artists, then put them in your order."
+    </Card> : <Card><EmptyState icon="musical-notes" title="Every list starts somewhere" text="Mix music, games, books and more, then put them in your order."
       action={<Button label="Add picks" icon="add" inline onPress={() => setPicking(true)} />} /></Card>}
-    {draft.items.length > 0 && <T v="footnote" tone="secondary" style={{ marginTop: space.sm, marginLeft: 4 }}>{draft.items.length} of 100 picks</T>}
+    {draft.items.length > 0 && <T v="footnote" tone="secondary" style={{ marginTop: space.sm, marginLeft: 4 }}>{draft.items.length} of {five ? 5 : 100} picks</T>}
 
-    {config?.spotifyCatalog && <SpotifyLinkImport label="Add to ranking" style={{ marginTop: space.xl }} onImport={(result) => {
+    {!five && config?.spotifyCatalog && <SpotifyLinkImport label="Add to ranking" style={{ marginTop: space.xl }} onImport={(result) => {
       setDraft((current) => ({ ...current, title: current.title || result.title, items: [...current.items, ...result.items.filter((i) => !current.items.some((x) => x.id === i.id))].slice(0, 100) }));
     }} />}
-    <ListGroup>
-      <ListRow icon="download-outline" iconColor="#0FA3B1" title="Import a playlist" subtitle="Paste a Spotify playlist link to fill this draft" onPress={() => router.push({ pathname: '/import-playlist', params: { target: 'ranking' } })} />
+    {!five && <ListGroup>
+      <ListRow icon="download-outline" iconColor="#0FA3B1" title="Import a playlist" subtitle="Paste a track list or import a public playlist" onPress={() => router.push({ pathname: '/import-playlist', params: { target: 'ranking' } })} />
       {draft.items.length >= 2 && !battle && <ListRow icon="flash" iconColor="#007AFF" title="Sort with Battle Mode" subtitle="Pick favourites head-to-head" onPress={() => router.push('/battle')} />}
-    </ListGroup>
+    </ListGroup>}
 
-    <SectionHeader title="Who can see it" />
-    <Visibility value={draft.visibility} onChange={(visibility) => setDraft((current) => ({ ...current, visibility }))} />
+    {!five && <SectionHeader title="Who can see it" />}
+    {(!five || draft.visibility !== 'public') && <Visibility value={draft.visibility} onChange={(visibility) => setDraft((current) => ({ ...current, visibility }))} />}
 
-    <MusicPicker visible={picking} onClose={() => setPicking(false)} selected={draft.items} limit={100} kinds={kinds} title="Add picks" spotifyConnected={spotifyConnected}
+    <MusicPicker visible={picking} onClose={() => setPicking(false)} selected={draft.items} limit={five ? 5 : 100} kinds={kinds} title="Add picks" spotifyConnected={spotifyConnected}
       onToggle={(item) => draft.items.some((chosen) => chosen.id === item.id) ? removeMusic(item.id) : addMusic(item)} />
   </Screen>;
 }

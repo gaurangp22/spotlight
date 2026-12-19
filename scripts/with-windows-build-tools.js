@@ -10,18 +10,18 @@ module.exports = function withWindowsBuildTools(config) {
   return withAppBuildGradle(config, (mod) => {
     const marker = '// MARGIN: use a local Ninja with Windows long-path support';
     if (mod.modResults.contents.includes(marker)) return mod;
-    const anchor = '    defaultConfig {';
-    if (mod.modResults.language !== 'groovy' || !mod.modResults.contents.includes(anchor)) {
+    const anchor = /^([ \t]*)defaultConfig\s*\{/m;
+    if (mod.modResults.language !== 'groovy' || !anchor.test(mod.modResults.contents)) {
       throw new Error('Cannot configure local Ninja in the generated Android build.');
     }
     const argument = `-DCMAKE_MAKE_PROGRAM=${ninjaPath.replace(/\\/g, '/')}`.replace(/'/g, "\\'");
-    mod.modResults.contents = mod.modResults.contents.replace(anchor, `${anchor}
-        ${marker}
-        externalNativeBuild {
-            cmake {
-                arguments '${argument}'
-            }
-        }`);
+    mod.modResults.contents = mod.modResults.contents.replace(anchor, (match, indent) => `${match}
+${indent}    ${marker}
+${indent}    externalNativeBuild {
+${indent}        cmake {
+${indent}            arguments '${argument}'
+${indent}        }
+${indent}    }`);
     return mod;
   });
 };

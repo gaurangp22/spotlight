@@ -1,3 +1,4 @@
+import { inviteLink } from '../../lib/links';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { allKinds, categories } from '../../lib/categories';
@@ -29,7 +30,7 @@ export default function ShareTopScreen() {
   const close = <IconButton icon="close" label="Close" onPress={goBack} size={36} />;
   const category = categories[kind];
   if (!handle) return <Screen left={close} title="Share top 5">
-    <Card><EmptyState icon="person-circle-outline" title="Sign in to share your top 5" text="Your top picks come from the things you rate." action={<Button label="Sign in" inline onPress={() => router.push('/auth')} />} /></Card>
+    <Card><EmptyState icon="person-circle-outline" title="Sign in to share your top 5" text="Your top picks come from the things you rate." action={<Button label="Sign in" inline onPress={() => router.push({ pathname: '/auth', params: { mode: 'login' } })} />} /></Card>
   </Screen>;
   if (error) return <Screen left={close} title="Share top 5"><Card><EmptyState icon="alert-circle-outline" title="Couldn’t load this top 5" text={error} /></Card></Screen>;
   const person = mine ? user : other?.user;
@@ -43,9 +44,9 @@ export default function ShareTopScreen() {
   </Screen>;
 
   return <Screen left={close} title="Share top 5">
-    <ShareStudio handle={person.handle} filename={`margin-top5-${kind}-${person.handle.slice(1)}`}
+    <ShareStudio handle={person.handle} link={mine ? { url: inviteLink(person.handle), message: 'Compare your favourites with mine on Riffs.' } : undefined} filename={`riffs-top5-${kind}-${person.handle.slice(1)}`}
       footer={top.length < 5 ? `${5 - top.length} more to go · What’s in yours?` : 'What’s in yours?'}
-      note={mine ? 'Scores come from your ratings and update as you rate more.' : 'Only ratings you’re allowed to see are included.'}>
+      note={mine ? 'This image can include private ratings. Check the picks before sharing.' : 'Only ratings you’re allowed to see are included.'}>
       {(t, width) => <TopFiveBody title={title} ratings={top} t={t} width={width} />}
     </ShareStudio>
   </Screen>;

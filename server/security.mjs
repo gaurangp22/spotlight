@@ -11,8 +11,16 @@ export async function hashPassword(password) {
   const hash = await derive(password, salt, 64);
   return `${salt}:${hash.toString('hex')}`;
 }
+export function equalText(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const left = Buffer.from(a), right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
 export async function verifyPassword(password, stored) {
-  const [salt, encoded] = stored.split(':');
+  if (typeof stored !== 'string') return false;
+  const parts = stored.split(':');
+  if (parts.length !== 2 || !parts[0] || !parts[1] || parts[1].length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(parts[1])) return false;
+  const [salt, encoded] = parts;
   const actual = await derive(password, salt, 64);
   const expected = Buffer.from(encoded, 'hex');
   return expected.length === actual.length && timingSafeEqual(expected, actual);

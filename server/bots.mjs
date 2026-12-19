@@ -77,7 +77,7 @@ export function createBotEngine({ db, base, fetcher = fetch, random = Math.rando
     }
   }
   async function call(handle, path, method = 'GET', body) {
-    const response = await fetch(`${base}/api${path}`, { method, headers: { Authorization: `Bearer ${tokens.get(handle)}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    const response = await fetch(`${base}/api${path}`, { method, headers: { Authorization: `Bearer ${tokens.get(handle)}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000) });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw Object.assign(new Error(data.error || `HTTP ${response.status}`), { status: response.status });
     return data;

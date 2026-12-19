@@ -35,10 +35,12 @@ if (command === 'stats') {
   console.table({ People: s.users, 'New this week': s.newThisWeek, 'Active today': s.dau, 'Active this week': s.wau, 'Active this month': s.mau, 'Daily/monthly': percent(s.stickiness), 'Joined by invite': s.invites.joined, 'Open feedback': s.openFeedback });
   console.log('Last 7 days');
   console.table({ ...s.lastSevenDays.posts, ratings: s.lastSevenDays.ratings, comments: s.lastSevenDays.comments, messages: s.lastSevenDays.messages });
+  if (s.lastSevenDays.daily) { console.log('Daily activities · unique listeners in 7 UTC days'); console.table(s.lastSevenDays.daily); }
   if (s.retention.length) {
     console.log('Retention by signup week (share of people who came back)');
     console.table(s.retention.map((c) => ({ week: c.week, signups: c.signups, 'next day': percent(c.nextDay), 'second week': percent(c.secondWeek), 'a month later': percent(c.month) })));
   }
+  if (s.invites.last56Days) { console.log('Invited signups in the last 56 days · eligible after the next full UTC day'); console.table(s.invites.last56Days); }
   if (s.invites.topInviters.length) { console.log('Top inviters'); console.table(s.invites.topInviters); }
 } else if (command === 'feedback') {
   const { feedback } = await call('feedback');

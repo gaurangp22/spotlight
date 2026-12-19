@@ -2,8 +2,34 @@ import { fail, text } from './security.mjs';
 
 // Pods hold up to 500 songs. Spotify's public player only lists the first 100, so longer playlists need the
 // server's Spotify app credentials (SPOTIFY_CLIENT_ID/SECRET), which read every track without anyone logging in.
-const LIMIT = 500, EMBED_LIMIT = 100;
+const LIMIT = 500, EMBED_LIMIT = 100, MAX_PAGE_BYTES = 5 * 1024 * 1024;
 const BROWSER = { 'user-agent': 'Mozilla/5.0 (compatible; RiffsBot/1.0)', 'accept-language': 'en' };
+const ALLOWED_HOSTS = new Set(['open.spotify.com', 'music.apple.com', 'www.deezer.com', 'deezer.com', 'api.deezer.com']);
+const coverCache = new Map();
+const COVER_TTL = 24 * 60 * 60 * 1000, MAX_COVERS = 1000;
+
+async function readTextCapped(response, maxBytes, message) {
+  const len = Number(response.headers?.get?.('content-length') || 0);
+  if (len > maxBytes) { response.body?.cancel?.().catch?.(() => {}); fail(422, message); }
+  if (!response.body?.getReader) {
+    const body = await response.text();
+    if (Buffer.byteLength(body) > maxBytes) fail(422, message);
+    return body;
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) { await reader.cancel().catch(() => {}); fail(422, message); }
+      chunks.push(Buffer.from(value));
+    }
+  } finally { reader.releaseLock(); }
+  return Buffer.concat(chunks).toString('utf8');
+}
 
 /** Reads the JSON a public page embeds in a <script> tag, or fails with a message the person can act on. */
 function embeddedJson(html, pattern, message) {
@@ -15,8 +41,12 @@ function embeddedJson(html, pattern, message) {
 async function page(fetcher, url, message) {
   let response;
   try { response = await fetcher(url, { headers: BROWSER, signal: AbortSignal.timeout(15000) }); } catch { fail(502, message); }
+  if (response.url) {
+    try { const finalUrl = new URL(response.url); if (finalUrl.protocol !== 'https:' || !ALLOWED_HOSTS.has(finalUrl.hostname)) { response.body?.cancel?.().catch?.(() => {}); fail(422, message); } }
+    catch (error) { if (error.status) throw error; }
+  }
   if (!response.ok) fail(response.status === 404 ? 404 : 422, message);
-  return response.text();
+  return readTextCapped(response, MAX_PAGE_BYTES, message);
 }
 
 /** Runs `work` over `list` with at most `size` in flight. */
@@ -28,10 +58,20 @@ async function pool(list, size, work) {
 
 /** Spotify's oEmbed gives each track's cover; the 300px thumbnail is swapped for the 640px image. */
 async function spotifyCovers(items, fetcher) {
+  const deadline = Date.now() + 12000;
   const covers = await pool(items, 10, async (item) => {
-    const response = await fetcher(`https://open.spotify.com/oembed?url=${encodeURIComponent(item.externalUrl)}`, { signal: AbortSignal.timeout(8000) });
-    const url = response.ok ? (await response.json()).thumbnail_url : undefined;
-    return typeof url === 'string' && url.startsWith('https://') ? url.replace('ab67616d00001e02', 'ab67616d0000b273') : undefined;
+    const cached = coverCache.get(item.externalUrl);
+    if (cached && cached.until > Date.now()) return cached.url;
+    const remaining = deadline - Date.now();
+    if (remaining <= 200) return undefined;
+    const response = await fetcher(`https://open.spotify.com/oembed?url=${encodeURIComponent(item.externalUrl)}`, { signal: AbortSignal.timeout(Math.min(6000, remaining)) });
+    const raw = response.ok ? (await response.json()).thumbnail_url : undefined;
+    const url = typeof raw === 'string' && raw.startsWith('https://') ? raw.replace('ab67616d00001e02', 'ab67616d0000b273') : undefined;
+    if (url) {
+      if (coverCache.size >= MAX_COVERS) coverCache.delete(coverCache.keys().next().value);
+      coverCache.set(item.externalUrl, { url, until: Date.now() + COVER_TTL });
+    }
+    return url;
   });
   return items.map((item, i) => (covers[i] ? { ...item, artwork: covers[i] } : item));
 }

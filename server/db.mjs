@@ -24,7 +24,7 @@ const upgradePosts = (hasMeta) => [
 ].map((sql) => ({ sql, args: [] }));
 
 export async function openDatabase({ url = process.env.TURSO_DATABASE_URL, token = process.env.TURSO_AUTH_TOKEN, file = process.env.DATABASE_PATH || './data/margin.db' } = {}) {
-  let execute, batch, migrate, close;
+  let execute, batch, migrate, close, clearCache = () => {};
   if (url) {
     if (!token) throw new Error('TURSO_AUTH_TOKEN is required when TURSO_DATABASE_URL is set.');
     const { createClient } = await import('@libsql/client/web');
@@ -38,10 +38,24 @@ export async function openDatabase({ url = process.env.TURSO_DATABASE_URL, token
     const { DatabaseSync } = await import('node:sqlite');
     if (file !== ':memory:') mkdirSync(dirname(resolve(file)), { recursive: true });
     const sqlite = new DatabaseSync(file);
-    sqlite.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');
+    sqlite.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA cache_size=-64000; PRAGMA temp_store=MEMORY; PRAGMA mmap_size=268435456; PRAGMA journal_size_limit=67108864;');
+    const stmtCache = new Map();
+    const MAX_STMTS = 256;
+    const prepare = (sql) => {
+      let stmt = stmtCache.get(sql);
+      if (stmt) {
+        stmtCache.delete(sql);
+        stmtCache.set(sql, stmt);
+        return stmt;
+      }
+      stmt = sqlite.prepare(sql);
+      if (stmtCache.size >= MAX_STMTS) stmtCache.delete(stmtCache.keys().next().value);
+      stmtCache.set(sql, stmt);
+      return stmt;
+    };
     const syncExecute = (sql, args = []) => {
-      const stmt = sqlite.prepare(sql);
-      if (/^\s*(SELECT|WITH|PRAGMA)/i.test(sql)) return { rows: stmt.all(...args) };
+      const stmt = prepare(sql);
+      if (/^\s*(SELECT|WITH|PRAGMA|EXPLAIN)/i.test(sql)) return { rows: stmt.all(...args) };
       const result = stmt.run(...args);
       return { rows: [], rowsAffected: Number(result.changes) };
     };
@@ -52,7 +66,10 @@ export async function openDatabase({ url = process.env.TURSO_DATABASE_URL, token
         const results = statements.map(({ sql, args }) => syncExecute(sql, args));
         sqlite.exec('COMMIT');
         return results;
-      } catch (error) { sqlite.exec('ROLLBACK'); throw error; }
+      } catch (error) {
+        try { sqlite.exec('ROLLBACK'); } catch {}
+        throw error;
+      }
     };
     migrate = async (statements) => {
       // foreign_keys can only change outside a transaction.
@@ -60,10 +77,16 @@ export async function openDatabase({ url = process.env.TURSO_DATABASE_URL, token
       try {
         const results = await batch(statements);
         if (sqlite.prepare('PRAGMA foreign_key_check').all().length) throw new Error('Migration left dangling references.');
+        stmtCache.clear();
         return results;
       } finally { sqlite.exec('PRAGMA foreign_keys=ON'); }
     };
-    close = () => sqlite.close();
+    clearCache = () => stmtCache.clear();
+    close = () => {
+      stmtCache.clear();
+      try { sqlite.exec('PRAGMA optimize'); } catch {}
+      sqlite.close();
+    };
   }
   const posts = (await execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='posts'")).rows[0];
   const columnsOf = async (table) => (await execute(`SELECT name FROM pragma_table_info('${table}')`)).rows.map((r) => r.name);
@@ -81,6 +104,7 @@ export async function openDatabase({ url = process.env.TURSO_DATABASE_URL, token
   }
   const schema = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
   await batch(schema.split(';').map((sql) => sql.trim()).filter(Boolean).map((sql) => ({ sql, args: [] })));
+  clearCache();
   return {
     all: async (sql, ...args) => (await execute(sql, args)).rows,
     get: async (sql, ...args) => (await execute(sql, args)).rows[0],

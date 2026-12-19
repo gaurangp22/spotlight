@@ -1,20 +1,42 @@
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
-import { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { api, errorMessage } from '../lib/api';
 import { displayDate } from '../lib/dates';
 import { MusicItem, Profile, Ranking, Rating, SharedArtist, TasteMatch, TasteTwins } from '../lib/types';
-import { useApp } from '../store/AppContext';
+import { useAppActions, useAppStatus, useSession, useSyncData } from '../store/AppContext';
 import { GlassTile } from './glass';
-import { useTask } from './forms';
-import { Artwork, Avatar, BotBadge, Button, Card, IconButton, Ionicons, SectionHeader, Segmented, T } from './primitives';
+import { haptic } from './haptics';
+import { Artwork, Avatar, BotBadge, Button, Card, IconButton, Ionicons, SectionHeader, T } from './primitives';
 import { canPreview, usePreview } from './preview';
 import { chipColor, curve, font, gutter, radius, space, useTheme } from './theme';
 
-/** Feed switcher: the native segmented control. */
+function useActionTask() {
+  const { setNotice } = useAppActions();
+  const [busy, setBusy] = useState(false);
+  const lock = useRef(false);
+  const run = useCallback(async (task: () => Promise<unknown>) => {
+    if (lock.current) return;
+    lock.current = true; setBusy(true); setNotice('');
+    try { await task(); } catch (error) { haptic.warn(); setNotice(errorMessage(error)); }
+    finally { lock.current = false; setBusy(false); }
+  }, [setNotice]);
+  return { busy, run };
+}
+
 export function UnderlineTabs<V extends string>({ value, options, onChange }: { value: V; options: { value: V; label: string }[]; onChange: (value: V) => void }) {
-  return <Segmented value={value} onChange={onChange} options={options} style={{ marginBottom: space.lg }} />;
+  const { c } = useTheme();
+  return <View style={{ flexDirection: 'row', gap: space.lg, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.separator, marginBottom: space.md }}>
+    {options.map(option => {
+      const active = value === option.value;
+      return <Pressable key={option.value} accessibilityRole="tab" accessibilityState={{ selected: active }}
+        onPress={() => onChange(option.value)} style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: 6,
+          borderBottomWidth: 3, borderBottomColor: active ? c.text : 'transparent' }}>
+        <T weight={active ? 'heavy' : 'semibold'} tone={active ? 'primary' : 'secondary'}>{option.label}</T>
+      </Pressable>;
+    })}
+  </View>;
 }
 
 export function FavoriteArtists({ items = [] }: { items?: MusicItem[] }) {
@@ -23,9 +45,9 @@ export function FavoriteArtists({ items = [] }: { items?: MusicItem[] }) {
 }
 
 /** A track attached to a post: cover, title, and a way to listen. */
-export function TrackPill({ item }: { item: MusicItem }) {
+export const TrackPill = React.memo(function TrackPill({ item }: { item: MusicItem }) {
   const { c } = useTheme();
-  const { rememberItem, setNotice } = useApp();
+  const { rememberItem, setNotice } = useAppActions();
   const preview = usePreview();
   const playable = canPreview(item);
   const playing = preview.item?.id === item.id && preview.playing;
@@ -39,17 +61,18 @@ export function TrackPill({ item }: { item: MusicItem }) {
     </Pressable>
       : item.externalUrl ? <IconButton icon="open-outline" label={`Listen to ${item.title}`} size={44} filled={false} tone="white" onPress={() => void Linking.openURL(item.externalUrl!).catch((e) => setNotice(errorMessage(e)))} /> : null}
   </GlassTile>;
-}
+});
 
 /** Like, reply, send to a friend, and share — the Equals action row. */
-export function PostActions({ ranking }: { ranking: Ranking }) {
+export const PostActions = React.memo(function PostActions({ ranking }: { ranking: Ranking }) {
   const { c } = useTheme();
-  const { user, toggleReaction } = useApp();
-  const { busy, run } = useTask();
+  const { user } = useSession();
+  const { toggleReaction } = useAppActions();
+  const { busy, run } = useActionTask();
   const liked = !!ranking.reacted;
   return <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.xs, marginTop: space.sm, marginLeft: -space.sm }}>
     <Pressable accessibilityRole="button" accessibilityLabel={`${liked ? 'Unlike' : 'Like'} post, ${ranking.reactionCount} likes`} accessibilityState={{ selected: liked, disabled: busy || !!ranking.isSample }} disabled={busy || ranking.isSample}
-      onPress={() => user ? void run(() => toggleReaction(ranking.id)) : router.push('/auth')} style={[styles.action, liked && { backgroundColor: c.heartSoft }]}>
+      onPress={() => { if (user) { haptic.press(); void run(() => toggleReaction(ranking.id, liked, ranking)); } else router.push('/auth'); }} style={[styles.action, liked && { backgroundColor: c.heartSoft }]}>
       <Ionicons name={liked ? 'heart' : 'heart-outline'} size={21} color={liked ? c.heart : c.secondary} /><T v="mono" style={{ color: liked ? c.heart : c.secondary }}>{ranking.reactionCount}</T>
     </Pressable>
     <Pressable accessibilityRole="button" accessibilityLabel={`Open ${ranking.comments.length} comments`} onPress={() => router.push(`/ranking/${ranking.id}`)} style={styles.action}>
@@ -59,14 +82,16 @@ export function PostActions({ ranking }: { ranking: Ranking }) {
     {!ranking.isSample && <IconButton icon="paper-plane-outline" label="Send to a friend" filled={false} tone="secondary" size={44} onPress={() => user ? router.push({ pathname: '/messages', params: { postId: ranking.id } }) : router.push('/auth')} />}
     <IconButton icon="share-outline" label="Share post" filled={false} tone="secondary" size={44} onPress={() => router.push(`/share/${ranking.id}`)} />
   </View>;
-}
+});
 
-export function PollCard({ ranking }: { ranking: Ranking }) {
+export const PollCard = React.memo(function PollCard({ ranking }: { ranking: Ranking }) {
   const { c } = useTheme();
-  const { user, vote, allRankings } = useApp();
-  const { busy, run } = useTask();
+  const { user } = useSession();
+  const { postsById } = useSyncData();
+  const { vote } = useAppActions();
+  const { busy, run } = useActionTask();
   // Person pages keep their own snapshot. Prefer the latest vote response from the shared store.
-  const post = allRankings.find((p) => p.id === ranking.id) ?? ranking;
+  const post = postsById.get(ranking.id) ?? ranking;
   const poll = post.poll;
   if (!poll) return null;
   const first = poll.counts && poll.total ? Math.round(100 * poll.counts[0] / poll.total) : 0;
@@ -77,7 +102,7 @@ export function PollCard({ ranking }: { ranking: Ranking }) {
       const percent = poll.total ? (i === 0 ? first : 100 - first) : 0;
       const selected = poll.mine === choice;
       return <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={`Vote for ${item.title}${poll.counts ? `, ${percent}%` : ''}`} accessibilityState={{ selected, disabled: busy }} disabled={busy}
-        onPress={() => user ? void run(() => vote(post.id, choice)) : router.push('/auth')}
+        onPress={() => user ? void run(() => vote(post.id, choice, post)) : router.push('/auth')}
         style={{ borderRadius: radius.md, overflow: 'hidden', borderWidth: 1.5, borderColor: selected ? c.accent : c.border, backgroundColor: c.fill, minHeight: 72, ...curve }}>
         {poll.counts && <View style={{ position: 'absolute', top: 0, bottom: 0, left: 0, width: `${percent}%`, backgroundColor: leader === choice ? c.accentSoft : c.fillStrong }} />}
         <View style={{ flexDirection: 'row', alignItems: 'center', padding: space.md, gap: space.md }}>
@@ -90,16 +115,16 @@ export function PollCard({ ranking }: { ranking: Ranking }) {
     })}
     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
       <T v="mono" tone="secondary" accessibilityLiveRegion="polite" style={{ flex: 1 }}>{poll.total} {poll.total === 1 ? 'vote' : 'votes'} · {poll.mine !== null ? 'tap to change' : poll.counts ? 'your poll' : 'vote to see results'}</T>
-      {poll.mine !== null && <Button label="Undo" variant="plain" size="sm" disabled={busy} onPress={() => void run(() => vote(post.id, null))} />}
+      {poll.mine !== null && <Button label="Undo" variant="plain" size="sm" disabled={busy} onPress={() => void run(() => vote(post.id, null, post))} />}
     </View>
   </View>;
-}
+});
 
 /** Text-first post: the opinion is the hero, set big in the display face. */
-export function TakeCard({ ranking }: { ranking: Ranking }) {
+export const TakeCard = React.memo(function TakeCard({ ranking }: { ranking: Ranking }) {
   const { c } = useTheme();
-  const { allRankings } = useApp();
-  const post = allRankings.find((p) => p.id === ranking.id) ?? ranking;
+  const { postsById } = useSyncData();
+  const post = postsById.get(ranking.id) ?? ranking;
   const kind = post.poll ? { label: 'Poll', color: c.violet, bg: c.violetSoft } : { label: 'Hot take', color: c.accent, bg: c.accentSoft };
   return <Card style={{ marginBottom: space.lg }}>
     <Pressable accessibilityRole="button" accessibilityLabel={`View ${post.author}'s profile`} onPress={() => router.push(`/person/${post.handle.slice(1)}`)} style={{ flexDirection: 'row', alignItems: 'center', gap: space.md, minHeight: 48 }}>
@@ -113,7 +138,7 @@ export function TakeCard({ ranking }: { ranking: Ranking }) {
     {post.poll ? <PollCard ranking={post} /> : post.items[0] ? <TrackPill item={post.items[0]} /> : null}
     <PostActions ranking={post} />
   </Card>;
-}
+});
 
 /** What someone has on repeat, shown as a speech bubble above their avatar. */
 export function StatusBubble({ status }: { status?: string }) {
@@ -127,37 +152,40 @@ export function StatusBubble({ status }: { status?: string }) {
   </View>;
 }
 
-export function ArtistChip({ artist }: { artist: SharedArtist }) {
+export const ArtistChip = React.memo(function ArtistChip({ artist }: { artist: SharedArtist }) {
   const { c } = useTheme();
   return <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: chipColor(artist.name), borderRadius: radius.pill, paddingLeft: artist.artwork ? 4 : space.md, paddingRight: space.md, paddingVertical: 4, minHeight: 32 }}>
     {artist.artwork && <Artwork item={{ id: `chip-${artist.name}`, kind: 'artist', title: artist.name, artist: '', artwork: artist.artwork }} size={24} rounded={12} />}
     <T v="caption" weight="semibold" style={{ color: c.onAccent, fontSize: 13 }}>{artist.name}</T>
   </View>;
-}
+});
 
-export function TopArtists({ ratings }: { ratings: Rating[] }) {
-  const artists = new Map<string, { name: string; count: number }>();
-  for (const rating of ratings) {
-    if (rating.tier === 0) continue;
-    const name = rating.item.kind === 'artist' ? rating.item.title : rating.item.artist;
-    const key = name.trim().toLowerCase();
-    if (!key || key === 'unknown') continue;
-    const prior = artists.get(key); artists.set(key, { name: prior?.name ?? name, count: (prior?.count ?? 0) + 1 });
-  }
-  const top = [...artists.values()].sort((a, b) => b.count - a.count).slice(0, 6);
+export const TopArtists = React.memo(function TopArtists({ ratings }: { ratings: Rating[] }) {
+  const top = useMemo(() => {
+    const artists = new Map<string, { name: string; count: number }>();
+    for (const rating of ratings) {
+      if (rating.tier === 0 || !['artist', 'album', 'song'].includes(rating.item.kind)) continue;
+      const name = rating.item.kind === 'artist' ? rating.item.title : rating.item.artist;
+      const key = name.trim().toLowerCase();
+      if (!key || key === 'unknown') continue;
+      const prior = artists.get(key); artists.set(key, { name: prior?.name ?? name, count: (prior?.count ?? 0) + 1 });
+    }
+    return [...artists.values()].sort((a, b) => b.count - a.count).slice(0, 6);
+  }, [ratings]);
   if (!top.length) return null;
   return <View><SectionHeader title="On repeat" /><View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm }}>{top.map((artist) => <ArtistChip key={artist.name} artist={artist} />)}</View></View>;
-}
+});
 
 /** Taste match as a brand moment: the afterglow gradient behind a big percentage. */
 export function MatchCard({ handle }: { handle: string }) {
   const { c } = useTheme();
-  const { user, ratings } = useApp();
+  const { user } = useSession();
+  const { ratingsVersion } = useSyncData();
   const userId = user?.id;
   const ownHandle = user?.handle;
   const [attempt, retry] = useState(0);
   const [state, setState] = useState<{ key: string; data?: TasteMatch; error?: string } | null>(null);
-  const key = `${userId}:${handle}:${ratings.map((r) => `${r.item.id}:${r.score}`).join(',')}:${attempt}`;
+  const key = `${userId}:${handle}:${ratingsVersion}:${attempt}`;
   useEffect(() => {
     if (!userId || handle === ownHandle) return;
     const controller = new AbortController();
@@ -172,6 +200,7 @@ export function MatchCard({ handle }: { handle: string }) {
     <T v="overline" style={{ color: c.onGlow, opacity: 0.7 }}>Taste match</T>
     <Text maxFontSizeMultiplier={1.2} style={{ fontFamily: font.heavy, fontSize: data?.percent === null ? 28 : 54, lineHeight: data?.percent === null ? 34 : 58, letterSpacing: -1.6, color: c.onGlow }}>{data?.percent === null ? 'A match in the making' : `${data?.percent}%`}</Text>
     <T v="subhead" style={{ color: c.onGlow, opacity: 0.85 }}>{data?.percent === null ? 'Rate some of the same music to compare your taste.' : `similar · based on ${data?.shared.length} shared ${data?.shared.length === 1 ? 'rating' : 'ratings'}`}</T>
+    {data && data.percent !== null && <Button variant="inverse" label="Share a match Story" icon="logo-instagram" size="md" style={{ marginTop: 8 }} onPress={() => router.push({ pathname: '/friends', params: { match: handle.slice(1) } })} />}
     {!!data?.sharedArtists.length && <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, marginTop: space.xs }}>{data.sharedArtists.map((artist) => <ArtistChip key={artist.name} artist={artist} />)}</View>}
   </LinearGradient>;
 }
@@ -189,52 +218,69 @@ export function VinylSleeve({ item, size }: { item: MusicItem; size: number }) {
   </View>;
 }
 
-export function CoverWall({ items, title = 'The rotation' }: { items: MusicItem[]; title?: string }) {
-  const { rememberItem } = useApp();
-  const unique = [...new Map(items.map((item) => [item.id, item])).values()].slice(0, 9);
+export const CoverWall = React.memo(function CoverWall({ items, title = 'The rotation' }: { items: MusicItem[]; title?: string }) {
+  const { rememberItem } = useAppActions();
+  const unique = useMemo(() => [...new Map(items.map((item) => [item.artwork || item.id, item])).values()].slice(0, 9), [items]);
   if (!unique.length) return null;
   return <View><SectionHeader title={title} />
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: '2%' }}>{unique.map((item) => <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={`View ${item.title} by ${item.artist}`} onPress={() => { rememberItem(item); router.push(`/item/${encodeURIComponent(item.id)}`); }} style={{ width: '32%', marginBottom: space.sm }}><Artwork item={item} fill rounded={radius.sm} /></Pressable>)}</View>
   </View>;
-}
+});
 
 /** Friends' latest picks: avatars with a glow ring and the cover tucked beside them. */
-export function StoryRail({ people, posts }: { people: Profile[]; posts: Ranking[] }) {
+export const StoryRail = React.memo(function StoryRail({ people, posts }: { people: Profile[]; posts: Ranking[] }) {
   const { c } = useTheme();
   // Captured once per mount: "fresh" (a glow ring) means posted within the last day.
   const [now] = useState(() => Date.now());
-  const entries = people.map((person) => ({ person, post: posts.find((p) => p.userId === person.id && p.items.length > 0) })).filter((entry) => entry.post).slice(0, 12);
+  const entries = useMemo(() => {
+    const firstPostByUser = new Map<string, Ranking>();
+    for (const post of posts) {
+      if (post.userId && post.items.length > 0 && !firstPostByUser.has(post.userId)) firstPostByUser.set(post.userId, post);
+    }
+    const list: { person: Profile; post: Ranking }[] = [];
+    for (const person of people) {
+      const post = firstPostByUser.get(person.id);
+      if (post) {
+        list.push({ person, post });
+        if (list.length >= 12) break;
+      }
+    }
+    return list;
+  }, [people, posts]);
   if (!entries.length) return null;
   return <View style={{ marginBottom: space.lg }}>
     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginHorizontal: -gutter }} contentContainerStyle={{ paddingHorizontal: gutter, gap: space.lg }}>
       {entries.map(({ person, post }) => {
-        const fresh = now - Date.parse(post!.updatedAt || post!.createdAt) < 86400000;
-        return <Pressable key={person.id} accessibilityRole="button" accessibilityLabel={`See ${person.name}'s latest pick, ${post!.items[0].title}`} onPress={() => router.push(`/ranking/${post!.id}`)} style={{ width: 76, alignItems: 'center' }}>
+        const fresh = now - Date.parse(post.updatedAt || post.createdAt) < 86400000;
+        return <Pressable key={person.id} accessibilityRole="button" accessibilityLabel={`See ${person.name}'s latest pick, ${post.items[0].title}`} onPress={() => router.push(`/ranking/${post.id}`)} style={{ width: 76, alignItems: 'center' }}>
           <LinearGradient colors={fresh ? [c.glowA, c.glowB] : [c.fillStrong, c.fillStrong]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ width: 72, height: 72, borderRadius: 36, alignItems: 'center', justifyContent: 'center' }}>
             <View style={{ width: 66, height: 66, borderRadius: 33, borderWidth: 3, borderColor: c.bg, overflow: 'hidden' }}><Avatar name={person.name} seed={person.handle} uri={person.avatar} size={60} /></View>
           </LinearGradient>
-          <View style={{ position: 'absolute', right: 0, top: 44, borderWidth: 2, borderColor: c.bg, borderRadius: 8, transform: [{ rotate: '8deg' }] }}><Artwork item={post!.items[0]} size={28} rounded={6} /></View>
+          <View style={{ position: 'absolute', right: 0, top: 44, borderWidth: 2, borderColor: c.bg, borderRadius: 8, transform: [{ rotate: '8deg' }] }}><Artwork item={post.items[0]} size={28} rounded={6} /></View>
           <T v="caption" weight="semibold" numberOfLines={1} style={{ marginTop: space.sm }}>{person.name.split(/\s+/)[0]}</T>
-          <T v="caption" tone="secondary" numberOfLines={1}>{post!.items[0].title}</T>
+          <T v="caption" tone="secondary" numberOfLines={1}>{post.items[0].title}</T>
         </Pressable>;
       })}
     </ScrollView>
   </View>;
-}
+});
 
-export function TasteTwinsRow() {
-  const { user, ratings, following, connected, refreshing } = useApp();
+export const TasteTwinsRow = React.memo(function TasteTwinsRow() {
+  const { user } = useSession();
+  const { following, ratingsVersion } = useSyncData();
+  const { connected } = useAppStatus();
   const userId = user?.id;
   const { c } = useTheme();
   const [attempt, retry] = useState(0);
   const [state, setState] = useState<{ key: string; data?: TasteTwins; error?: string } | null>(null);
-  const key = `${userId}:${ratings.map((r) => `${r.item.id}:${r.score}`).join(',')}:${following.join(',')}:${connected}:${attempt}`;
+  const followingKey = useMemo(() => following.join(','), [following]);
+  const key = `${userId}:${ratingsVersion}:${followingKey}:${connected}:${attempt}`;
   useEffect(() => {
-    if (!userId || refreshing) return;
+    if (!userId) return;
     const controller = new AbortController();
     api<TasteTwins>('/twins', { signal: controller.signal }).then((data) => setState({ key, data })).catch((e) => { if (!controller.signal.aborted) setState({ key, error: errorMessage(e) }); });
     return () => controller.abort();
-  }, [key, userId, refreshing]);
+  }, [key, userId]);
   if (!user) return null;
   const data = state?.key === key ? state.data : undefined;
   return <><SectionHeader title="Your taste twins" />
@@ -248,7 +294,7 @@ export function TasteTwinsRow() {
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.xs }}>{twin.sharedArtists.slice(0, 3).map((artist) => <ArtistChip key={artist.name} artist={artist} />)}</View>
       </Card>)}</ScrollView> : <Card style={{ gap: space.md }}><T v="headline">{data?.needed ? `Rate ${data.needed} more to find your people` : 'Your twin hasn’t turned up yet'}</T><T v="subhead" tone="secondary">{data?.needed ? 'Taste twins compare how you score the same music.' : 'As more people rate the music you love, matches will appear here.'}</T><Button label="Rate music" variant="tinted" size="md" inline onPress={() => router.push('/rate')} /></Card>}
   </>;
-}
+});
 
 const styles = StyleSheet.create({
   action: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 40, paddingHorizontal: 10, borderRadius: radius.pill },

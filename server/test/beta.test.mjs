@@ -115,15 +115,33 @@ test('founder stats count real activity once a day, exclude demo accounts, and r
   for (const offset of [1, 7]) await db.run('INSERT OR IGNORE INTO active_days VALUES ((SELECT id FROM users WHERE handle=\'alice\'), ?)', new Date(Date.parse(start.toISOString().slice(0, 10)) + offset * 86400000).toISOString().slice(0, 10));
 
   assert.equal((await request('/admin/stats')).status, 403);
+  const day = Math.floor(Date.now() / 86400000);
+  for (const d of [day-1,day]) await db.run("INSERT INTO duel_votes SELECT ?,id,'fixture' FROM users WHERE handle IN ('alice','demo_bot')", d);
   const stats = (await request('/admin/stats', { token: ADMIN })).data;
   assert.equal(stats.users, 2, 'demo accounts are excluded');
   assert.equal(stats.dau, 2);
   assert.equal(stats.lastSevenDays.posts.take, 1);
+  assert.equal(stats.lastSevenDays.daily.participants, 1);
+  assert.equal(stats.lastSevenDays.daily.consecutiveDays, 1);
   assert.equal(stats.invites.joined, 1);
+  assert.equal(stats.invites.last56Days.joined, 1);
+  assert.equal(stats.invites.last56Days.broughtFriend, 0);
   assert.deepEqual(stats.invites.topInviters, [{ handle: '@alice', joined: 1 }]);
   const aliceWeek = stats.retention.find((c) => c.signups === 1 && c.nextDay === 100);
   assert.ok(aliceWeek, JSON.stringify(stats.retention));
   assert.equal(aliceWeek.month, null, 'too early to judge a month');
+});
+
+test('invited signups count onward referrals and completed next-day windows', async t => {
+  const { db, request, account } = await fixture(t);
+  await account('origin');
+  await account('middle', 'origin');
+  await account('recent', 'middle');
+  const date = offset => new Date(Date.now() - offset * 86400000).toISOString();
+  await db.run("UPDATE users SET created_at=? WHERE handle='middle'", date(3));
+  await db.run("INSERT OR IGNORE INTO active_days SELECT id,? FROM users WHERE handle='middle'", date(2).slice(0,10));
+  const { data } = await request('/admin/stats', { token: ADMIN });
+  assert.deepEqual(data.invites.last56Days, { joined: 2, broughtFriend: 1, eligible: 1, returnedNextDay: 1 });
 });
 
 test('an existing database gains invite and activity tables without losing people', async (t) => {
@@ -158,4 +176,53 @@ test('in development, phones on the same Wi-Fi may use the web app; other sites 
   t.after(async () => { await new Promise((resolve) => server.close(resolve)); db.close(); });
   const status = await fetch(`http://127.0.0.1:${server.address().port}/api/config`, { headers: { Origin: 'http://192.168.1.23:8081' } }).then((r) => r.status);
   assert.equal(status, 403);
+});
+
+test('challenge links open the web app without leaking the answer or forwarding URL parameters', async t => {
+  const { base } = await fixture(t);
+  const response = await fetch(base + '/guess/example-123?redirect=https://elsewhere.invalid', { redirect: 'manual' });
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), (process.env.WEB_APP_URL || 'http://localhost:8081').replace(/\/$/, '') + '/guess/example-123');
+  assert.equal(await response.text(), '');
+  const invalid = await fetch(base + '/guess/invalid/extra', { redirect: 'manual' });
+  assert.equal(invalid.status, 404);
+});
+
+test('challenge discovery only returns public rankings from other listeners with five or more picks', async t => {
+  const { account, request } = await fixture(t);
+  const { token } = await account('ranker');
+  const items = Array.from({ length: 6 }, (_, i) => ({ id: 'song-' + i, kind: 'song', title: 'Song ' + i, artist: 'Example' }));
+  for (const [title, visibility, size] of [['Short', 'public', 4], ['Top five', 'public', 5], ['Longer', 'public', 6], ['Secret', 'private', 5], ['Circle', 'followers', 5]]) {
+    const result = await request('/posts', { method: 'POST', token, body: { title, visibility, kind: 'ranking', items: items.slice(0, size) } });
+    assert.equal(result.status, 201, JSON.stringify(result.data));
+  }
+  const feed = '/feed?mode=challenges';
+  assert.deepEqual((await request(feed)).data.posts.map(p => p.title).sort(), ['Longer', 'Top five']);
+  assert.deepEqual((await request(feed + '&q=five')).data.posts.map(p => p.title), ['Top five']);
+  assert.deepEqual((await request(feed, { token })).data.posts, []);
+});
+
+test('Render alpha sends invites and games to the web app and accepts only its origin', async t => {
+  const previous = { ...process.env };
+  process.env.RENDER_EXTERNAL_HOSTNAME = 'spotlight-68sx.onrender.com';
+  process.env.WEB_APP_URL = 'http://localhost:8081';
+  process.env.ALLOWED_ORIGINS = 'http://localhost:8081';
+  process.env.NODE_ENV = 'production';
+  t.after(() => {
+    for (const name of ['RENDER_EXTERNAL_HOSTNAME','WEB_APP_URL','ALLOWED_ORIGINS','NODE_ENV']) {
+      if (previous[name] === undefined) delete process.env[name];
+      else process.env[name] = previous[name];
+    }
+  });
+  const { base, account } = await fixture(t);
+  await account('alphauser');
+  const origin = 'https://riffs-mu.vercel.app';
+  const html = await (await fetch(base + '/join/alphauser')).text();
+  assert.ok(html.includes(origin + '/app/join/alphauser'));
+  const game = await fetch(base + '/guess/example-123', { redirect: 'manual' });
+  assert.equal(game.headers.get('location'), origin + '/app/guess/example-123');
+  for (const [value, expected] of [[origin,200],['http://localhost:8081',403],[origin+'.example',403]]) {
+    const res = await fetch(base + '/api/config', { headers: { Origin: value } });
+    assert.equal(res.status, expected);
+  }
 });

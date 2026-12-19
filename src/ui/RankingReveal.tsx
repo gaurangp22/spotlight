@@ -1,8 +1,9 @@
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useEffect, useRef, useState } from 'react';
-import { Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { Modal, PixelRatio, Platform, Pressable, StyleSheet, View } from 'react-native';
 import Animated, { FadeIn, FadeInDown, FadeOut, ZoomIn, useReducedMotion } from 'react-native-reanimated';
+import { sizedArtworkUrl } from '../lib/artwork';
 import { MusicItem } from '../lib/types';
 import { ScoreBadge } from './components';
 import { haptic } from './haptics';
@@ -30,6 +31,20 @@ export function RankingReveal({ visible, title, items, cover, onDone }: {
   const done = useRef(onDone);
   useEffect(() => { done.current = onDone; });
   useEffect(() => {
+    if (!visible || reduced || !places) return;
+    const scale = PixelRatio.get();
+    const urls = new Set<string>();
+    const bgUri = sizedArtworkUrl(cover?.artwork ?? items[0]?.artwork, 100);
+    if (bgUri) urls.add(bgUri);
+    const coverUri = sizedArtworkUrl(cover?.artwork, 168 * scale);
+    if (coverUri) urls.add(coverUri);
+    for (let i = 0; i < places; i++) {
+      const uri = sizedArtworkUrl(items[i]?.artwork, (i === 0 ? 220 : 168) * scale);
+      if (uri) urls.add(uri);
+    }
+    if (urls.size) void Image.prefetch([...urls]).catch(() => {});
+  }, [visible, reduced, places, cover?.artwork, items]);
+  useEffect(() => {
     if (!visible) return;
     if (reduced || !places) { done.current(); return; }
     if (step > 0) (step === places ? haptic.success : haptic.tap)();
@@ -38,10 +53,10 @@ export function RankingReveal({ visible, title, items, cover, onDone }: {
   }, [visible, step, places, reduced]);
 
   const index = places - step, item = step > 0 ? items[index] : undefined, first = index === 0;
-  const background = cover?.artwork ?? items[0]?.artwork;
+  const background = sizedArtworkUrl(cover?.artwork ?? items[0]?.artwork, 100);
   return <Modal visible={visible && !reduced} transparent animationType="fade" statusBarTranslucent onRequestClose={onDone}>
     <Pressable accessibilityRole="button" accessibilityLabel="Skip the reveal and show the ranking" onPress={onDone} style={s.root}>
-      {background && <Image source={{ uri: background }} style={StyleSheet.absoluteFill} contentFit="cover" blurRadius={Platform.OS === 'android' ? 25 : 60} />}
+      {background && <Image source={{ uri: background }} style={StyleSheet.absoluteFill} contentFit="cover" cachePolicy="memory-disk" blurRadius={Platform.OS === 'android' ? 25 : 60} />}
       <LinearGradient colors={['rgba(0,0,0,0.55)', 'rgba(0,0,0,0.78)', 'rgba(0,0,0,0.94)']} style={StyleSheet.absoluteFill} />
       <Animated.View entering={FadeIn.duration(300)} style={s.heading}>
         <T v="overline" style={{ color: '#FFFFFFB3' }}>{step === 0 ? 'Your ranking' : first ? 'Number one' : 'Counting down'}</T>

@@ -1,4 +1,4 @@
-export type MusicKind = 'song' | 'album' | 'artist' | 'movie' | 'show' | 'podcast' | 'book';
+export type MusicKind = 'song' | 'album' | 'artist' | 'movie' | 'show' | 'podcast' | 'book' | 'game';
 
 /** Anything people can rate: a song, an album, a film… `artist` holds the creator or a short descriptor. */
 export type MusicItem = {
@@ -17,11 +17,12 @@ export type MusicItem = {
   /** In a pod, the handle of the person who contributed this item. */
   addedBy?: string;
   /** In an album rating, the score this track got, 0–10. */
+  favourite?: boolean;
   score?: number;
 };
 
 export type Comment = { id: string; author: string; handle?: string; avatar?: string; bot?: boolean; text: string; itemId?: string; parentId?: string; userId?: string; createdAt?: string };
-export type Profile = { id: string; handle: string; name: string; bio: string; bot?: boolean; status?: string; avatar?: string; favoriteArtists?: MusicItem[]; onboardingComplete?: boolean; followers?: number; following?: number };
+export type Profile = { id: string; fandom?: { artist: string; count: number }; pinnedId?: string; perfectRounds?: number; handle: string; name: string; bio: string; bot?: boolean; status?: string; avatar?: string; favoriteArtists?: MusicItem[]; onboardingComplete?: boolean; followers?: number; following?: number };
 export type MoodTile = { id: string; type: 'note' | 'photo'; text: string; uri?: string };
 
 export type Ranking = {

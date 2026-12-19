@@ -55,6 +55,7 @@ export default function AlbumRateScreen() {
   const editing = params.editId ? allRankings.find((p) => p.id === params.editId && p.album) : undefined;
   const { busy, run } = useTask();
   const [album, setAlbum] = useState<MusicItem | undefined>(() => editing?.album ?? (params.itemId ? itemFor(params.itemId) : undefined));
+  const [favourites, setFavourites] = useState(() => editing?.items.filter(i => i.favourite).map(i => i.id) || []);
   const [picking, setPicking] = useState(false);
   const [attempt, setAttempt] = useState(0);
   // The tracklist (or error) for one album and attempt; a different key means it's still loading.
@@ -81,7 +82,7 @@ export default function AlbumRateScreen() {
   const choose = (picked: MusicItem) => {
     setPicking(false);
     if (picked.id === album?.id) return;
-    rememberItem(picked); setAlbum(picked); setScores({}); setOpen(undefined); setTitle(''); setStep('score');
+    rememberItem(picked); setFavourites([]); setAlbum(picked); setScores({}); setOpen(undefined); setTitle(''); setStep('score');
   };
   const onOpen = (id: string) => { haptic.tap(); setOpen((current) => current === id ? undefined : id); };
   const onScore = (id: string, value: number | undefined) => {
@@ -106,7 +107,7 @@ export default function AlbumRateScreen() {
   const post = async () => {
     if (!album) return;
     if (!user) { router.push('/auth'); return; }
-    const saved = await saveAlbumRating({ album: plain(album), title: title.trim() || defaultTitle(album), subtitle: `Album average ${formatScore(mean!)} · ${ranked.length} of ${total} tracks scored`, items: ranked, visibility, editingId: editing?.id });
+    const saved = await saveAlbumRating({ album: plain(album), title: title.trim() || defaultTitle(album), subtitle: `Album average ${formatScore(mean!)} · ${ranked.length} of ${total} tracks scored`, items: ranked.map(i => ({ ...i, favourite: favourites.includes(i.id) })), visibility, editingId: editing?.id });
     haptic.success();
     router.replace(`/ranking/${saved.id}`);
   };
@@ -146,7 +147,10 @@ export default function AlbumRateScreen() {
     </Card>
     <SectionHeader title="Your order" detail={`${ranked.length} tracks`} />
     <Card padded={false} style={{ paddingLeft: space.md, paddingRight: space.md }}>
-      {ranked.map((item, index) => <MusicRow key={item.id} item={item} index={index} size={40} separator={index < ranked.length - 1} trailing={<ScoreBadge score={item.score} size={34} />} />)}
+      <T tone="secondary" v="footnote" style={{ marginVertical: 10 }}>Tap a heart to highlight your favourite tracks.</T>
+      {ranked.map((item, index) => <MusicRow key={item.id} item={item} index={index} size={40} separator={index < ranked.length - 1} trailing={<View style={{ flexDirection: 'row', alignItems: 'center' }}>
+        <IconButton label={(favourites.includes(item.id) ? 'Unmark ' : 'Favourite ') + item.title} icon={favourites.includes(item.id) ? 'heart' : 'heart-outline'} onPress={() => setFavourites(list => list.includes(item.id) ? list.filter(id => id !== item.id) : [...list, item.id])} />
+        <ScoreBadge score={item.score} size={34} /></View>} />)}
     </Card>
     <SectionHeader title="Who can see it" />
     <Visibility value={visibility} onChange={setVisibility} />

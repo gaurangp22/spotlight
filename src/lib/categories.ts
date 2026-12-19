@@ -10,11 +10,11 @@ export const categories: Record<MusicKind, Category> = {
   movie: { label: 'Movie', plural: 'Movies', icon: 'film', tint: '#FF9500', placeholder: 'Movies', empty: 'movies' },
   show: { label: 'Show', plural: 'Shows', icon: 'tv', tint: '#007AFF', placeholder: 'TV shows', empty: 'shows' },
   podcast: { label: 'Podcast', plural: 'Podcasts', icon: 'radio', tint: '#FF3B30', placeholder: 'Podcasts', empty: 'podcasts' },
+  game: { label: 'Game', plural: 'Games', icon: 'game-controller', tint: '#6E59DE', placeholder: 'Video games', empty: 'games' },
   book: { label: 'Book', plural: 'Books', icon: 'book', tint: '#34C759', placeholder: 'Books, authors', empty: 'books' },
 };
 export const allKinds = Object.keys(categories) as MusicKind[];
-/** Categories shown in the app today. Riffs is music-first; the server and types still support the rest. */
-export const activeKinds: MusicKind[] = ['song', 'album', 'artist'];
+export const activeKinds: MusicKind[] = allKinds;
 export const musicKinds: MusicKind[] = ['song', 'album', 'artist'];
 
 export const tiers: { value: Tier; label: string; short: string; icon: IconName; color: string }[] = [

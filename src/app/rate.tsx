@@ -10,7 +10,7 @@ import { goBack, Screen, ScoreBadge } from '../ui/components';
 import { useTask, Visibility } from '../ui/forms';
 import { haptic } from '../ui/haptics';
 import { MusicPicker, useAvailableKinds } from '../ui/MusicPicker';
-import { Artwork, Badge, Button, Card, IconButton, Ionicons, SectionHeader, T, Tap, TextField } from '../ui/primitives';
+import { Artwork, Badge, Button, Card, IconButton, Ionicons, ListGroup, ListRow, SectionHeader, T, Tap, TextField } from '../ui/primitives';
 import { SpotifyLinkImport } from '../ui/SpotifyLinkImport';
 import { curve, makeStyles, radius, shadow, space, useTheme } from '../ui/theme';
 
@@ -19,7 +19,7 @@ type Step = 'pick' | 'tier' | 'compare' | 'review';
 export default function RateScreen() {
   const s = useStyles();
   const { c } = useTheme();
-  const params = useLocalSearchParams<{ itemId?: string; kind?: MusicKind }>();
+  const params = useLocalSearchParams<{ itemId?: string; kind?: MusicKind; compareFriend?: string }>();
   const { itemFor, ratingFor, ratings, rate, user, spotifyConnected, config } = useApp();
   const { busy, run } = useTask();
   const kinds = useAvailableKinds(activeKinds);
@@ -59,23 +59,25 @@ export default function RateScreen() {
     if (!user) { router.push('/auth'); return; }
     const post = await rate({ item, tier, position, review: review.trim(), visibility });
     haptic.success();
+    if (params.compareFriend && /^[a-z0-9_]{3,24}$/.test(params.compareFriend)) { router.dismissTo({ pathname: '/join/[handle]', params: { handle: params.compareFriend } }); return; }
     router.replace(`/ranking/${post.id}`);
   };
   const close = <IconButton icon="close" label="Close" onPress={goBack} size={36} />;
   const back = (to: Step) => <IconButton icon="chevron-back" label="Back" onPress={() => setStep(to)} size={36} />;
 
   if (step === 'pick' || !item) return <Screen left={close} title="Rate">
-    <T v="largeTitle" style={{ marginTop: space.sm }}>What are you rating?</T>
-    <T v="subhead" tone="secondary" style={{ marginTop: space.xs }}>Pick anything. A few quick head-to-heads turn your gut reaction into a score out of 10.</T>
-    <Button label="Search everything" icon="search" style={{ marginTop: space.xl }} onPress={() => setPicking(kinds[0])} />
-    <View style={s.grid}>
-      {kinds.map((kind) => <Tap key={kind} onPress={() => setPicking(kind)} accessibilityLabel={`Rate ${categories[kind].plural.toLowerCase()}`} style={[s.tile, { backgroundColor: categories[kind].tint }]}>
-        <Ionicons name={categories[kind].icon} size={22} color="#FFFFFF" />
-        <T v="headline" style={{ color: '#FFFFFF' }}>{categories[kind].plural}</T>
-      </Tap>)}
-    </View>
+    <T v="largeTitle" style={{ marginTop: space.sm }}>Rate something</T>
+    <T v="subhead" tone="secondary" style={{ marginTop: space.sm }}>Pick a favourite. Compare it with past picks to find its place on your list.</T>
+    <ListGroup header="Choose a category">
+      {kinds.map(kind => <ListRow key={kind} icon={categories[kind].icon} title={categories[kind].plural}
+        accessibilityLabel={`Rate ${categories[kind].plural.toLowerCase()}`} onPress={() => setPicking(kind)} />)}
+    </ListGroup>
+    <ListGroup header="More ways to rate">
+      <ListRow icon="file-tray-full-outline" title="Import ratings" subtitle="Bring your existing scores and reviews" onPress={() => router.replace('/import-ratings')} />
+      <ListRow icon="disc-outline" title="Track by track" subtitle="Score every song on one album" onPress={() => router.replace('/album-rate')} />
+    </ListGroup>
     {config?.spotifyCatalog && <SpotifyLinkImport label="Use this" style={{ marginTop: space.xl }} onImport={(result) => choose(result.items[0])} />}
-    <MusicPicker visible={!!picking} onClose={() => setPicking(null)} onPick={choose} kinds={kinds} initialKind={picking ?? undefined} title="Rate something" spotifyConnected={spotifyConnected} />
+    <MusicPicker key={picking ?? 'closed'} visible={!!picking} onClose={() => setPicking(null)} onPick={choose} kinds={picking ? [picking] : kinds} initialKind={picking ?? undefined} title={picking ? 'Rate ' + categories[picking].plural.toLowerCase() : 'Rate something'} spotifyConnected={spotifyConnected} />
   </Screen>;
 
   const header = <View style={s.subject}>
@@ -135,7 +137,7 @@ export default function RateScreen() {
       <T v="subhead" tone="secondary" center>{tierInfo.label} · #{position + 1} of {opponents.length + 1} in this tier</T>
     </Animated.View>
     <Card style={{ marginTop: space.xl }}>
-      <TextField label="Your review (optional)" value={review} onChangeText={setReview} multiline maxLength={1000} placeholder="Perfection. Or not. Say why." hint={`${review.length}/1000`} />
+      <TextField label="Your review (optional)" value={review} onChangeText={setReview} multiline maxLength={10000} placeholder="Perfection. Or not. Say why." hint={`${review.length}/10000`} />
     </Card>
     <SectionHeader title="Who can see it" />
     <Visibility value={visibility} onChange={setVisibility} />
@@ -144,8 +146,6 @@ export default function RateScreen() {
 }
 
 const useStyles = makeStyles((c) => ({
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: space.md, marginTop: space.xl },
-  tile: { width: '47%', flexGrow: 1, minHeight: 92, borderRadius: radius.lg, padding: space.lg, justifyContent: 'space-between', ...curve },
   subject: { flexDirection: 'row', alignItems: 'center', gap: space.md, marginTop: space.sm, padding: space.md, backgroundColor: c.surface, borderRadius: radius.lg, ...curve },
   tier: { flexDirection: 'row', alignItems: 'center', gap: space.md, minHeight: 60, paddingHorizontal: space.lg, borderRadius: radius.lg, borderWidth: 1.5, backgroundColor: c.surface, ...curve },
   tierIcon: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },

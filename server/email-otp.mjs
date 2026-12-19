@@ -1,5 +1,5 @@
 import { createHmac, randomInt } from 'node:crypto';
-import { digest, randomToken, text, fail } from './security.mjs';
+import { digest, randomToken, text, fail, equalText } from './security.mjs';
 
 // Challenges bind a code to a particular request; the keyed digest protects six-digit codes at rest.
 export function emailOtpService(db, key, fetcher) {
@@ -41,7 +41,7 @@ export function emailOtpService(db, key, fetcher) {
     // Only one concurrent redemption can claim a valid code. Wrong attempts also count atomically.
     const result = await db.run(`UPDATE email_otps SET attempts=attempts+1, consumed=CASE WHEN code_hash=? THEN 1 ELSE 0 END
       WHERE challenge_hash=? AND consumed=0 AND attempts<5 AND expires_at>?`, expected, hash, Date.now());
-    if (!result.rowsAffected || row.code_hash !== expected) invalid();
+    if (!result.rowsAffected || !equalText(row.code_hash, expected)) invalid();
     if (purpose === 'signup') return { email: row.email };
     if (!row.user_id) invalid();
     const user = await db.get('SELECT * FROM users WHERE id=?', row.user_id);

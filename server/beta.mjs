@@ -6,6 +6,7 @@ import { fail, text } from './security.mjs';
 const DAY = 86400000;
 const dayOf = (time = Date.now()) => new Date(time).toISOString().slice(0, 10);
 const escape = (value) => String(value).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+const PUBLIC_USER = 'u.id, u.handle, u.name, u.bio, u.status, u.avatar, u.favorite_artists, u.onboarding_complete, u.email_verified, u.created_at, u.is_bot';
 // Seeded demo identities never count toward real usage.
 const REAL = "u.email NOT LIKE '%@demo.margin.invalid' AND u.is_bot=0";
 
@@ -36,9 +37,9 @@ export function betaRoutes({ db, profile, notify, webApp }) {
     if (!user) return;
     const day = dayOf();
     if (seenToday.get(user.id) === day) return;
+    await db.run('INSERT OR IGNORE INTO active_days (user_id, day) VALUES (?, ?)', user.id, day);
     if (seenToday.size > 50000) seenToday.clear();
     seenToday.set(user.id, day);
-    await db.run('INSERT OR IGNORE INTO active_days (user_id, day) VALUES (?, ?)', user.id, day);
   }
 
   /** Called after signup: credits the inviter, follows them, and lets them know. Invalid invites are ignored. */
@@ -113,11 +114,13 @@ ${cover ? `<img class="cover" src="${escape(cover)}" alt="">` : ''}
       db.get('SELECT COUNT(*) AS n FROM feedback WHERE resolved=0'),
     ]);
     // Signup-week cohorts: did people come back the next day, in their second week, and a month later?
-    const cohortUsers = await db.all(`SELECT u.id, u.created_at FROM users u WHERE ${REAL} AND u.created_at>=?`, new Date(Date.now() - 56 * DAY).toISOString());
+    const cohortUsers = await db.all(`SELECT u.id, u.created_at, u.invited_by FROM users u WHERE ${REAL} AND u.created_at>=?`, new Date(Date.now() - 56 * DAY).toISOString());
     const days = await db.all(`SELECT a.user_id, a.day FROM active_days a JOIN users u ON u.id=a.user_id WHERE ${REAL} AND u.created_at>=?`, new Date(Date.now() - 56 * DAY).toISOString());
     const byUser = new Map();
     for (const d of days) { if (!byUser.has(d.user_id)) byUser.set(d.user_id, new Set()); byUser.get(d.user_id).add(d.day); }
     const cohorts = new Map();
+    const invitedOthers = new Set(cohortUsers.map(u => u.invited_by).filter(Boolean));
+    const referrals = { joined: 0, broughtFriend: 0, eligible: 0, returnedNextDay: 0 };
     for (const u of cohortUsers) {
       const start = Date.parse(u.created_at.slice(0, 10));
       const monday = new Date(start); monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7);
@@ -125,6 +128,14 @@ ${cover ? `<img class="cover" src="${escape(cover)}" alt="">` : ''}
       const seenDays = byUser.get(u.id) || new Set();
       const within = (from, to) => { for (let t = from; t <= to; t++) if (seenDays.has(dayOf(start + t * DAY))) return true; return false; };
       const elapsed = Math.floor((Date.now() - start) / DAY);
+      if (u.invited_by) {
+        referrals.joined++;
+        if (invitedOthers.has(u.id)) referrals.broughtFriend++;
+        if (elapsed >= 2) {
+          referrals.eligible++;
+          if (within(1, 1)) referrals.returnedNextDay++;
+        }
+      }
       const c = cohorts.get(key) || { week: key, signups: 0, d1: [0, 0], w2: [0, 0], d30: [0, 0] };
       c.signups++;
       if (elapsed >= 1) { c.d1[1]++; if (within(1, 1)) c.d1[0]++; }
@@ -132,11 +143,25 @@ ${cover ? `<img class="cover" src="${escape(cover)}" alt="">` : ''}
       if (elapsed >= 36) { c.d30[1]++; if (within(30, 36)) c.d30[0]++; }
       cohorts.set(key, c);
     }
+    const firstDay = Math.floor(Date.now() / DAY) - 6;
+    const daily = await db.get(`WITH activity AS (
+      SELECT user_id,day,'duel' kind FROM duel_votes WHERE day>=?
+      UNION ALL SELECT user_id,day,'trivia' FROM trivia_scores WHERE day>=?
+      UNION ALL SELECT user_id,day,'drop' FROM drop_choices WHERE day>=? GROUP BY user_id,day HAVING count(*)=3
+    ), rounds AS (
+      SELECT a.user_id, a.day,count(*) completed, max(kind='drop') finished FROM activity a JOIN users u ON u.id=a.user_id
+      WHERE ${REAL} AND u.suspended=0 GROUP BY a.user_id,a.day
+    )
+    SELECT count(DISTINCT user_id) AS participants,
+      count(DISTINCT CASE WHEN finished THEN user_id END) AS finishedDrop,
+      count(DISTINCT CASE WHEN completed=3 THEN user_id END) AS finishedAll,
+      count(DISTINCT CASE WHEN EXISTS(SELECT 1 FROM rounds prior WHERE prior.user_id=r.user_id AND prior.day=r.day-1) THEN r.user_id END) AS consecutiveDays
+      FROM rounds r`, firstDay,firstDay,firstDay);
     const pct = ([hit, of]) => (of ? Math.round((hit / of) * 100) : null);
     return {
       users: users.n, newThisWeek: fresh.n, dau, wau, mau, stickiness: mau ? Math.round((dau / mau) * 100) : null,
-      lastSevenDays: { posts: Object.fromEntries(posts.map((p) => [p.kind, p.n])), ratings: ratings.n, comments: comments.n, messages: messages.n },
-      invites: { joined: invited.n, topInviters: inviters.map((i) => ({ handle: `@${i.handle}`, joined: i.joined })) },
+      lastSevenDays: { daily, posts: Object.fromEntries(posts.map((p) => [p.kind, p.n])), ratings: ratings.n, comments: comments.n, messages: messages.n },
+      invites: { last56Days: referrals, joined: invited.n, topInviters: inviters.map((i) => ({ handle: `@${i.handle}`, joined: i.joined })) },
       retention: [...cohorts.values()].sort((a, b) => b.week.localeCompare(a.week)).map((c) => ({ week: c.week, signups: c.signups, nextDay: pct(c.d1), secondWeek: pct(c.w2), month: pct(c.d30) })),
       openFeedback: feedback.n,
     };
@@ -144,16 +169,19 @@ ${cover ? `<img class="cover" src="${escape(cover)}" alt="">` : ''}
 
   /** Routes for signed-in and anonymous users. */
   async function routes({ path, method, body, user, url, send, rate, peer }) {
-    const done = (data, status = 200) => { send(data, status); return true; };
+    const done = async (data, status = 200, opts) => { await send(data, status, opts); return true; };
     const invite = path.match(/^\/api\/invites\/([a-z0-9_]{3,24})$/i);
     if (invite && method === 'GET') {
-      const row = await db.get('SELECT * FROM users WHERE handle=?', invite[1].toLowerCase());
+      const row = await db.get(`SELECT ${PUBLIC_USER} FROM users u WHERE handle=? AND suspended=0 AND NOT EXISTS(
+        SELECT 1 FROM blocks WHERE (user_id=? AND blocked_id=u.id) OR (blocked_id=? AND user_id=u.id))`, invite[1].toLowerCase(),user?.id || '',user?.id || '');
       if (!row) fail(404, 'This invite isn’t valid any more.');
-      return done({ inviter: profile(row) });
+      const pick = await db.get("SELECT id,title FROM posts WHERE user_id=? AND kind='ranking' AND visibility='public' AND json_array_length(items)>=5 ORDER BY created_at DESC LIMIT 1", row.id);
+      return done({ inviter: profile(row), challenge: pick || null });
     }
     if (path === '/api/me/invites' && method === 'GET') {
       if (!user) fail(401, 'Sign in to continue.');
-      const rows = await db.all('SELECT * FROM users WHERE invited_by=? ORDER BY created_at DESC LIMIT 50', user.id);
+      const rows = await db.all(`SELECT ${PUBLIC_USER} FROM users u WHERE invited_by=? AND suspended=0 AND NOT EXISTS(
+        SELECT 1 FROM blocks WHERE (user_id=? AND blocked_id=u.id) OR (blocked_id=? AND user_id=u.id)) ORDER BY created_at DESC LIMIT 50`, user.id,user.id,user.id);
       return done({ joined: rows.map(profile) });
     }
     if (path === '/api/feedback' && method === 'POST') {
@@ -172,16 +200,16 @@ ${cover ? `<img class="cover" src="${escape(cover)}" alt="">` : ''}
 
   /** Admin-only routes; the caller has already checked the admin token. */
   async function admin({ path, method, send }) {
-    if (path === '/api/admin/stats' && method === 'GET') { send(await stats()); return true; }
+    if (path === '/api/admin/stats' && method === 'GET') { await send(await stats()); return true; }
     if (path === '/api/admin/feedback' && method === 'GET') {
-      send({ feedback: await db.all('SELECT f.id, f.text, f.context, f.platform, f.version, f.created_at, u.handle FROM feedback f LEFT JOIN users u ON u.id=f.user_id WHERE f.resolved=0 ORDER BY f.created_at DESC LIMIT 200') });
+      await send({ feedback: await db.all('SELECT f.id, f.text, f.context, f.platform, f.version, f.created_at, u.handle FROM feedback f LEFT JOIN users u ON u.id=f.user_id WHERE f.resolved=0 ORDER BY f.created_at DESC LIMIT 200') });
       return true;
     }
     const item = path.match(/^\/api\/admin\/feedback\/([a-zA-Z0-9-]+)$/);
     if (item && method === 'PATCH') {
       const result = await db.run('UPDATE feedback SET resolved=1 WHERE id=?', item[1]);
       if (!result.rowsAffected) fail(404, 'Feedback not found.');
-      send({ ok: true }); return true;
+      await send({ ok: true }); return true;
     }
     return false;
   }

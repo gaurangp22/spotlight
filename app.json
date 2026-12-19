@@ -3,7 +3,7 @@
     "name": "Riffs",
     "slug": "margin-music",
     "scheme": ["riffs", "marginmusic"],
-    "version": "2.0.0",
+    "version": "2.1.0",
     "description": "Rate and review the music you love, film quick video reviews, and see exactly where your friends’ taste agrees.",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -16,7 +16,8 @@
       "bundleIdentifier": "com.riffs.app",
       "supportsTablet": true,
       "infoPlist": {
-        "ITSAppUsesNonExemptEncryption": false
+        "ITSAppUsesNonExemptEncryption": false,
+        "CADisableMinimumFrameDurationOnPhone": true
       }
     },
     "android": {
@@ -43,6 +44,7 @@
       "themeColor": "#0B0B0C"
     },
     "plugins": [
+      ["react-native-share", { "ios": ["instagram", "instagram-stories"], "android": ["com.instagram.android"] }],
       "expo-router",
       "expo-sharing",
       "expo-secure-store",
@@ -81,13 +83,19 @@
       [
         "expo-media-library",
         {
-          "savePhotosPermission": "Riffs saves your video reviews to your library when you tap Save.",
+          "savePhotosPermission": "Riffs saves your Story cards and video reviews when you tap Save.",
           "isAccessMediaLocationEnabled": false,
           "granularPermissions": []
         }
       ],
       "expo-video",
-      "expo-notifications",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/android-icon-monochrome.png",
+          "color": "#000000"
+        }
+      ],
       "expo-build-properties",
       [
         "expo-audio",

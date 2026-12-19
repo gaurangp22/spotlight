@@ -1,13 +1,11 @@
 package expo.modules.videooverlay
 
-// Not compiled locally (no Android SDK on the authoring machine). Points to verify on the first build:
-// - Every clip is centre-cropped to 9:16 before the overlay is drawn, so gallery videos of any shape line
-//   up with the card exactly as the app previews them (contentFit="cover").
-// - The frame size comes from TextureOverlay.configure(Size), which media3 calls with the size the overlay
-//   is drawn on before the first frame. Reading it up front with MediaMetadataRetriever failed on some
-//   phones for recordings that played fine ("The recording couldn't be read").
-// - BitmapOverlay, OverlayEffect(List), Presentation and BitmapOverlay.getBitmap(presentationTimeUs) are
-//   @UnstableApi; the class opts in below. Their signatures have been stable from 1.1 through 1.9.
+// Not compiled locally (no Android SDK on the authoring machine). Points to verify on the next build:
+// - Every clip is centre-cropped and scaled to an even 1080×1920 9:16 frame before the overlay is drawn,
+//   preventing 4K OOMs and odd-dimension H.264 encoder failures while matching 1080×1920 PNG overlays 1:1.
+// - HDR10/HLG inputs are tone-mapped to SDR via OpenGL so 8-bit BitmapOverlay composites cleanly.
+// - BitmapOverlay, OverlayEffect, Presentation, EditedMediaItemSequence and Composition HDR modes are
+//   @UnstableApi in Media3 1.9.0; this class opts in below.
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -26,6 +24,7 @@ import androidx.media3.effect.Presentation
 import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
@@ -37,34 +36,86 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
 
+private const val TARGET_WIDTH = 1080
+private const val TARGET_HEIGHT = 1920
+private const val OUTPUT_PREFIX = "margin-review-"
+private const val STALE_OUTPUT_AGE_MS = 24L * 60L * 60L * 1000L
+
 /**
  * Shows each card from its start time until the next card starts: the ranking countdown. A single card at
- * time 0 is a static overlay. Cards are scaled to the frame once media3 reports its size, and the scaled
- * bitmaps are kept so the texture is only uploaded again when the card changes.
+ * time 0 is a static overlay. When overlays already match the 1080×1920 output frame, configure() reuses
+ * them without extra bitmap allocations, and release()/recycleAll() frees native bitmap memory cleanly.
  */
 @OptIn(UnstableApi::class)
-private class TimedBitmapOverlay(private val sources: List<Pair<Bitmap, Long>>) : BitmapOverlay() {
+private class TimedBitmapOverlay(sources: List<Pair<Bitmap, Long>>) : BitmapOverlay() {
+  private val sourceFrames = sources
+  @Volatile
   private var frames = sources
+  private val ownedBitmaps = linkedSetOf<Bitmap>().apply {
+    sources.forEach { add(it.first) }
+  }
+  private var released = false
 
   override fun configure(videoSize: Size) {
     super.configure(videoSize)
     val width = videoSize.width
     val height = videoSize.height
     if (width <= 0 || height <= 0) return
-    // A bitmap exactly the size of the frame covers it fully, whichever way the overlay is scaled.
-    frames = sources.map { (bitmap, start) ->
-      Pair(if (bitmap.width == width && bitmap.height == height) bitmap else Bitmap.createScaledBitmap(bitmap, width, height, true), start)
+    synchronized(ownedBitmaps) {
+      if (released) return
+      frames = sourceFrames.map { (bitmap, start) ->
+        if (bitmap.isRecycled || (bitmap.width == width && bitmap.height == height)) {
+          Pair(bitmap, start)
+        } else {
+          val scaled = Bitmap.createScaledBitmap(bitmap, width, height, true)
+          ownedBitmaps.add(scaled)
+          Pair(scaled, start)
+        }
+      }
     }
   }
 
   override fun getBitmap(presentationTimeUs: Long): Bitmap =
     frames.lastOrNull { it.second <= presentationTimeUs }?.first ?: frames.first().first
+
+  override fun release() {
+    try {
+      super.release()
+    } finally {
+      recycleAll()
+    }
+  }
+
+  fun recycleAll() {
+    synchronized(ownedBitmaps) {
+      if (released) return
+      released = true
+      for (bitmap in ownedBitmaps) {
+        if (!bitmap.isRecycled) {
+          bitmap.recycle()
+        }
+      }
+      ownedBitmaps.clear()
+    }
+  }
 }
 
 @OptIn(UnstableApi::class)
 class VideoOverlayModule : Module() {
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private var activeTransformer: Transformer? = null
+  private var activeOverlay: TimedBitmapOverlay? = null
+  private var activeOutput: File? = null
+  private var activePromise: Promise? = null
+
   override fun definition() = ModuleDefinition {
     Name("VideoOverlay")
+
+    OnDestroy {
+      mainHandler.post {
+        cancelActive("ERR_VIDEO_CANCELLED", "The video export was cancelled.")
+      }
+    }
 
     AsyncFunction("compose") { videoUri: String, overlayUri: String, promise: Promise ->
       val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
@@ -84,6 +135,7 @@ class VideoOverlayModule : Module() {
       val frames = mutableListOf<Pair<Bitmap, Long>>()
       for (index in overlayUris.indices) {
         val bitmap = readOverlay(overlayUris[index]) ?: run {
+          frames.forEach { if (!it.first.isRecycled) it.first.recycle() }
           promise.reject("ERR_OVERLAY_READ", "The ranking cards couldn't be prepared. Try again.", null)
           return@AsyncFunction
         }
@@ -93,36 +145,117 @@ class VideoOverlayModule : Module() {
     }
   }
 
-  private fun readOverlay(uri: String): Bitmap? = Uri.parse(uri).path?.let { BitmapFactory.decodeFile(it) }
+  private fun readOverlay(uri: String): Bitmap? {
+    val path = if (uri.startsWith("/")) uri else Uri.parse(uri).path
+    return path?.let { BitmapFactory.decodeFile(it) }
+  }
 
-  private fun export(context: Context, video: Uri, overlay: TextureOverlay, promise: Promise) {
-    val output = File(context.cacheDir, "margin-review-${System.currentTimeMillis()}.mp4")
+  private fun pruneStaleOutputs(cacheDir: File, keep: File) {
+    val cutoff = System.currentTimeMillis() - STALE_OUTPUT_AGE_MS
+    cacheDir.listFiles { file ->
+      file.isFile &&
+        file != keep &&
+        file.name.startsWith(OUTPUT_PREFIX) &&
+        file.name.endsWith(".mp4") &&
+        file.lastModified() < cutoff
+    }?.forEach { it.delete() }
+  }
+
+  private fun cancelActive(code: String, message: String) {
+    val transformer = activeTransformer
+    val overlay = activeOverlay
+    val output = activeOutput
+    val promise = activePromise
+    activeTransformer = null
+    activeOverlay = null
+    activeOutput = null
+    activePromise = null
+    try {
+      transformer?.cancel()
+    } catch (_: Exception) {
+    }
+    output?.delete()
+    overlay?.recycleAll()
+    promise?.reject(code, message, null)
+  }
+
+  private fun export(context: Context, video: Uri, overlay: TimedBitmapOverlay, promise: Promise) {
+    val output = File(context.cacheDir, "$OUTPUT_PREFIX${System.currentTimeMillis()}.mp4")
     val edited = EditedMediaItem.Builder(MediaItem.fromUri(video))
-      .setEffects(Effects(listOf(), listOf(
-        Presentation.createForAspectRatio(9f / 16f, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP),
+      .setEffects(Effects(emptyList(), listOf(
+        Presentation.createForWidthAndHeight(
+          TARGET_WIDTH,
+          TARGET_HEIGHT,
+          Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+        ),
         OverlayEffect(ImmutableList.of<TextureOverlay>(overlay)),
       )))
       .build()
+    val sequence = EditedMediaItemSequence.withAudioAndVideoFrom(listOf(edited))
+    val composition = Composition.Builder(sequence)
+      .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+      .build()
 
     // Transformer must be built and driven from a thread with a Looper.
-    Handler(Looper.getMainLooper()).post {
+    mainHandler.post {
+      cancelActive("ERR_VIDEO_SUPERSEDED", "A newer video export replaced this one.")
+      pruneStaleOutputs(context.cacheDir, output)
+      var settled = false
       try {
-        Transformer.Builder(context)
+        lateinit var transformer: Transformer
+        transformer = Transformer.Builder(context)
           .setVideoMimeType(MimeTypes.VIDEO_H264)
+          .setAudioMimeType(MimeTypes.AUDIO_AAC)
           .addListener(object : Transformer.Listener {
             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+              if (settled) return
+              settled = true
+              if (activeTransformer === transformer) {
+                activeTransformer = null
+                activeOverlay = null
+                activeOutput = null
+                activePromise = null
+              }
+              overlay.recycleAll()
               promise.resolve(Uri.fromFile(output).toString())
             }
 
             override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+              if (settled) return
+              settled = true
+              if (activeTransformer === transformer) {
+                activeTransformer = null
+                activeOverlay = null
+                activeOutput = null
+                activePromise = null
+              }
               output.delete()
-              promise.reject("ERR_VIDEO_EXPORT", "This video couldn't be processed. Try a shorter clip or record a new one.", exportException)
+              overlay.recycleAll()
+              promise.reject(
+                "ERR_VIDEO_EXPORT",
+                "This video couldn't be processed. Try a shorter clip or record a new one.",
+                exportException
+              )
             }
           })
           .build()
-          .start(edited, output.absolutePath)
+
+        activeTransformer = transformer
+        activeOverlay = overlay
+        activeOutput = output
+        activePromise = promise
+        transformer.start(composition, output.absolutePath)
       } catch (error: Exception) {
-        promise.reject("ERR_VIDEO_EXPORT", "The video couldn't be saved. Try again.", error)
+        if (!settled) {
+          settled = true
+          activeTransformer = null
+          activeOverlay = null
+          activeOutput = null
+          activePromise = null
+          output.delete()
+          overlay.recycleAll()
+          promise.reject("ERR_VIDEO_EXPORT", "The video couldn't be saved. Try again.", error)
+        }
       }
     }
   }

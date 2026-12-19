@@ -44,16 +44,16 @@ export default function CompareScreen() {
         <View style={{ marginLeft: -10, borderRadius: 22, borderWidth: 2, borderColor: '#161514' }}><Avatar name={theirs.author} seed={theirs.handle} size={40} /></View>
         <T v="callout" weight="semibold" style={{ color: '#FFFFFF', marginLeft: space.md, flex: 1 }} numberOfLines={1}>{mine.author} × {theirs.author}</T>
       </View>
-      <View style={{ flexDirection: 'row', alignItems: 'flex-end', marginTop: space.xl }}>
+      {comparison.common >= 2 && <View style={{ flexDirection: 'row', alignItems: 'flex-end', marginTop: space.xl }}>
         <T v="display" tabular style={{ color: '#FFFFFF', fontSize: 76, lineHeight: 80, letterSpacing: -3 }}>{comparison.agreement}</T>
         <T v="title2" style={{ color: '#FFFFFF99', marginBottom: 12, marginLeft: 2 }}>%</T>
-      </View>
-      <T v="headline" style={{ color: '#FFFFFF' }}>{verdict(comparison.agreement, comparison.common)}</T>
-      <View style={s.meter}><Animated.View style={[s.meterFill, fill]} /></View>
-      <T v="footnote" style={{ color: '#FFFFFFA6', marginTop: space.sm }}>{comparison.common} shared {comparison.common === 1 ? 'pick' : 'picks'} · a playful measure of how closely your orders line up</T>
+      </View>}
+      <T v="headline" style={{ color: '#FFFFFF', marginTop: 12 }}>{verdict(comparison.agreement, comparison.common)}</T>
+      {comparison.common >= 2 && <View style={s.meter}><Animated.View style={[s.meterFill, fill]} /></View>}
+      <T v="footnote" style={{ color: '#FFFFFFA6', marginTop: space.sm }}>{comparison.common} shared {comparison.common === 1 ? 'pick' : 'picks'}{comparison.common < 2 ? ' · You need two shared picks to compare orders.' : ' · Agreement on shared picks'}</T>
     </View>
 
-    {biggest && <>
+    {comparison.common >= 2 && biggest && <>
       <SectionHeader title="Biggest split" />
       <Card style={{ flexDirection: 'row', alignItems: 'center', gap: space.lg }}>
         <Artwork item={biggest} size={64} />

@@ -42,16 +42,16 @@ export function useInvitedCount() {
 /** A nudge to bring friends in: Riffs is only as good as the people you follow. */
 export function InviteCard({ compact = false }: { compact?: boolean }) {
   const { c } = useTheme();
-  const { invite, busy } = useInvite();
+
   const joined = useInvitedCount();
   return <Card style={{ marginTop: space.lg, gap: space.md }}>
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.md }}>
       <View style={{ width: 40, height: 40, borderRadius: radius.pill, backgroundColor: c.accentSoft, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="people" size={20} color={c.accent} /></View>
       <View style={{ flex: 1, gap: 2 }}>
         <T v="headline">Bring your people</T>
-        <T v="footnote" tone="secondary">{joined ? `${joined} ${joined === 1 ? 'friend has' : 'friends have'} joined with your link.` : compact ? 'Riffs is better with friends.' : 'Riffs is better when your friends are here. They’ll follow you when they join.'}</T>
+        <T v="footnote" tone="secondary">{joined ? `${joined} ${joined === 1 ? 'friend has' : 'friends have'} joined with your link.` : compact ? 'Riffs is better with friends.' : 'Riffs is better when your friends are here. They can follow you when they join.'}</T>
       </View>
     </View>
-    <Button label="Invite friends" icon="share-social" size="md" loading={busy} onPress={invite} />
+    <Button label="Invite friends" icon="share-social" size="md" onPress={() => router.push('/friends')} />
   </Card>;
 }

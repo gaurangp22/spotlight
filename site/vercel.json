@@ -1,0 +1,14 @@
+{
+  "framework": null,
+  "buildCommand": "node build-alpha.mjs",
+  "outputDirectory": "out",
+  "rewrites": [
+    { "source": "/app", "destination": "/app/index.html" },
+    { "source": "/app/:path*", "destination": "/app/index.html" }
+  ],
+  "redirects": [
+    { "source": "/join/:handle", "destination": "/app/join/:handle", "permanent": false },
+    { "source": "/guess/:id", "destination": "/app/guess/:id", "permanent": false },
+    { "source": "/ranking/:id", "destination": "/app/ranking/:id", "permanent": false }
+  ]
+}

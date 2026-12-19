@@ -114,3 +114,50 @@ test('suspension signs someone out, blocks sign-in, hides their content, and can
   assert.equal((await request('/auth/login', { method: 'POST', body: { email: 'bob@example.test', password: 'a-long-password-123' } })).status, 200);
   assert.equal((await request(`/posts/${take.id}`, { token: alice.token })).status, 200);
 });
+
+test('daily duel enforces membership, current options, one vote and moderation', async t => {
+  const { request, account, admin } = await fixture(t);
+  const { token } = await account('voter');
+  const path = '/duel';
+  const { day, items } = (await request(path)).data;
+  const cast = (albumId, date = day, auth = token) => request(path, {
+    token: auth, method: 'POST', body: { day: date, albumId },
+  });
+  assert.equal((await cast(items[0].id, day, null)).status, 401);
+  assert.equal((await cast(items[0].id, day - 1)).status, 409);
+  assert.equal((await cast('invalid')).status, 400);
+  await Promise.all([cast(items[0].id), cast(items[0].id)]);
+  assert.deepEqual((await request(path)).data.counts, [1, 0]);
+  const changed = (await cast(items[1].id)).data;
+  assert.equal(changed.streak, 1);
+  assert.deepEqual(changed.counts, [0, 1]);
+  assert.equal((await request(path, { token })).data.pick, items[1].id);
+  assert.equal((await request(path)).data.pick, null);
+  await admin('users/voter', 'PATCH', { suspended: true });
+  assert.deepEqual((await request(path)).data.counts, [0, 0]);
+});
+
+test('suspension hides owned clubs and existing chats, including group message previews', async t => {
+  const { account, request, admin } = await fixture(t);
+  const a = await account('lena'), b = await account('theo');
+  await account('dani');
+  const create = async (path, body) => (await request(path, { token: b.token, method: 'POST', body })).data;
+  const { club } = await create('/clubs', { name: 'Listening together' });
+  const { conversation: direct } = await create('/conversations', { handles: ['lena'] });
+  const { conversation: group } = await create('/conversations', { handles: ['lena','dani'], kind: 'group', name: 'Friends' });
+  const path = '/conversations/' + group.id + '/messages';
+  await create(path, { clientId: 'hello-test', text: 'Hi there' });
+  const get = path => request(path, { token: a.token });
+  assert.equal((await get(path)).data.messages.length, 1);
+  await admin('users/theo', 'PATCH', { suspended: true });
+  assert.equal((await get('/clubs/' + club.id)).status, 404);
+  assert.deepEqual((await get('/clubs')).data.clubs, []);
+  assert.equal((await get('/conversations/' + direct.id + '/messages')).status, 404);
+  const chats = (await get('/conversations')).data.conversations;
+  assert.equal(chats.length, 1);
+  assert.equal(chats[0].unread, 0);
+  assert.equal(chats[0].lastMessage, null);
+  assert.deepEqual((await get(path)).data.messages, []);
+  await admin('users/theo', 'PATCH', { suspended: false });
+  assert.equal((await get(path)).data.messages.length, 1);
+});

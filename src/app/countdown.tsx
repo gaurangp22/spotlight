@@ -5,7 +5,7 @@ import { StatusBar } from 'expo-status-bar';
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, Platform, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import ViewShot from 'react-native-view-shot';
+import ViewShot, { releaseCapture } from 'react-native-view-shot';
 import { canComposeTimed, composeTimed } from '../../modules/video-overlay';
 import { formatScore } from '../lib/categories';
 import { errorMessage } from '../lib/api';
@@ -18,9 +18,10 @@ import { useTask } from '../ui/forms';
 import { haptic } from '../ui/haptics';
 import { MusicPicker } from '../ui/MusicPicker';
 import { Button, Card, EmptyState, IconButton, Ionicons, SectionHeader, T, TextField } from '../ui/primitives';
+import { usePreview } from '../ui/preview';
 import { CountdownCard } from '../ui/reelCards';
 import { Backdrop } from '../ui/reelMedia';
-import { LayoutControls, LayoutGestures, useCardLayout } from '../ui/videoLayout';
+import { CardLayout, LayoutControls, LayoutGestures, useCardLayout, viewShotPixels } from '../ui/videoLayout';
 import { font, noOutline, radius, space, useTheme } from '../ui/theme';
 
 const MAX_SECONDS = 90, MAX_ITEMS = 10;
@@ -34,13 +35,15 @@ export default function CountdownScreen() {
   const insets = useSafeAreaInsets();
   const screen = useWindowDimensions();
   const { postId } = useLocalSearchParams<{ postId?: string }>();
-  const { user, allRankings, draft, ratingFor, setNotice } = useApp();
+  const { user, allRankings, draft, ratingFor, spotifyConnected, setNotice } = useApp();
+  const preview = usePreview();
   const { busy, run } = useTask();
   const source = postId ? allRankings.find((p) => p.id === postId) : undefined;
   const [items, setItems] = useState<MusicItem[]>(() => (source?.items || draft.items).slice(0, MAX_ITEMS));
   const [title, setTitle] = useState(() => source?.title || draft.title || '');
   const [picking, setPicking] = useState(false);
-  const [layout, setLayout] = useCardLayout('countdown');
+  const [galleryOpen, setGalleryOpen] = useState(false);
+  const [layout, setLayout, flushLayout] = useCardLayout('countdown');
   // A one-liner and a score per pick, shown when that pick is revealed. Scores start from your ratings.
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [overrides, setOverrides] = useState<Record<string, string>>({});
@@ -62,18 +65,25 @@ export default function CountdownScreen() {
   const still = useRef<React.ComponentRef<typeof ViewShot>>(null);
   const startedAt = useRef(0);
   const discard = useRef(false);
+  const recordingRef = useRef(false);
+  const photoOutputRef = useRef<string | null>(null);
 
   const scoreOf = (item: MusicItem) => { const typed = overrides[item.id]; if (typed !== undefined) { const v = Number(typed.replace(',', '.')); return typed.trim() && Number.isFinite(v) ? Math.max(0, Math.min(10, Math.round(v * 10) / 10)) : undefined; } return ratingFor(item.id)?.score; };
   const scores = items.map(scoreOf);
   const lines = items.map((item) => notes[item.id] || '');
-  const stageWidth = Math.floor(Math.min(screen.width, (screen.height - insets.top - insets.bottom - 150) * 9 / 16));
+  const stageWidth = Math.max(120, Math.floor(Math.min(screen.width, (screen.height - insets.top - insets.bottom - 150) * 9 / 16)));
   const stageHeight = Math.round(stageWidth * 16 / 9);
+  const captureWidth = viewShotPixels(1080), captureHeight = viewShotPixels(1920);
 
   useEffect(() => {
     if (!recording) return;
     const timer = setInterval(() => setElapsed((v) => Math.min(MAX_SECONDS, v + 1)), 1000);
     return () => clearInterval(timer);
   }, [recording]);
+  useEffect(() => () => {
+    if (recordingRef.current) { discard.current = true; camera.current?.stopRecording(); }
+    if (photoOutputRef.current) { releaseCapture(photoOutputRef.current); photoOutputRef.current = null; }
+  }, []);
 
   if (Platform.OS === 'web' || !canComposeTimed) return <Screen back title="Ranking video">
     <Card style={{ marginTop: space.xl }}><EmptyState icon="videocam-outline" title="Ranking videos are filmed in the Riffs app"
@@ -81,41 +91,73 @@ export default function CountdownScreen() {
       action={<Button label="Back" variant="secondary" inline onPress={goBack} />} /></Card>
   </Screen>;
 
+  const clearOutput = () => {
+    if (photoOutputRef.current) { releaseCapture(photoOutputRef.current); photoOutputRef.current = null; }
+    setOutput(null);
+  };
+  const changeLayout = (next: CardLayout) => { setLayout(next); clearOutput(); };
+
   const openCamera = () => run(async () => {
     const permission = cameraPermission?.granted ? cameraPermission : await requestCamera();
     if (!permission.granted) {
       if (!permission.canAskAgain) { setNotice('Camera access is off for Riffs. Turn it on in Settings to record.'); await Linking.openSettings(); }
       return;
     }
-    if (sound) { const mic = await requestMicrophone(); if (!mic.granted) setSound(false); }
-    setOutput(null); setClip(null); setReady(false); setReveals([]); setShown(0); setStage('camera');
+    if (sound) {
+      const mic = await requestMicrophone();
+      if (!mic.granted) {
+        setSound(false);
+        setNotice('Microphone access is off. Your video will record without sound — add music in Instagram instead.');
+      }
+    }
+    preview.stop();
+    clearOutput(); setClip(null); setReady(false); setReveals([]); setShown(0); setStage('camera');
+  });
+
+  const toggleSound = () => run(async () => {
+    if (sound) { setSound(false); return; }
+    const permission = await requestMicrophone();
+    if (!permission.granted) {
+      setNotice('Microphone access is off. Your video will record without sound — add music in Instagram instead.');
+      return;
+    }
+    setSound(true); haptic.select();
   });
 
   const record = async () => {
     if (!camera.current || !ready || recording) return;
-    haptic.press(); setElapsed(0); setReveals([]); setShown(0); setRecording(true); discard.current = false; startedAt.current = Date.now();
+    preview.stop();
+    haptic.press(); setElapsed(0); setReveals([]); setShown(0); setRecording(true); recordingRef.current = true; discard.current = false;
     try {
-      const result = await camera.current.recordAsync({ maxDuration: MAX_SECONDS });
-      if (result?.uri && !discard.current) { setClip({ uri: result.uri, kind: 'video' }); setOutput(null); setStage('preview'); haptic.success(); }
+      const recordingPromise = camera.current.recordAsync({ maxDuration: MAX_SECONDS });
+      startedAt.current = Date.now();
+      const result = await recordingPromise;
+      if (result?.uri && !discard.current) { setClip({ uri: result.uri, kind: 'video' }); clearOutput(); setStage('preview'); haptic.success(); }
     } catch (error) {
       haptic.warn();
       setNotice(/no valid data|too short|stopped before/i.test(errorMessage(error)) ? 'That was too quick to save. Hold on for at least a second.' : errorMessage(error));
-    } finally { setRecording(false); }
+    } finally { recordingRef.current = false; setRecording(false); }
   };
   const stop = () => { haptic.press(); camera.current?.stopRecording(); };
   const fromGallery = () => run(async () => {
-    const picked = await pickMedia(MAX_SECONDS);
-    if (!picked) return;
-    // Nobody tapped Reveal on a clip they already had, so picks appear evenly across it with #1 near the end.
-    // A photo shows the whole ranking at once.
-    const length = picked.seconds || items.length * 3;
-    setReveals(items.map((_, index) => (picked.kind === 'photo' ? 0 : (length * (index + 1)) / (items.length + 1))));
-    setShown(items.length); setClip(picked); setOutput(null); setStage('preview');
+    preview.stop();
+    setGalleryOpen(true);
+    try {
+      const picked = await pickMedia(MAX_SECONDS);
+      if (!picked) return;
+      // Nobody tapped Reveal on a clip they already had, so picks appear evenly across it with #1 near the end.
+      // A photo shows the whole ranking at once.
+      const length = picked.seconds || items.length * 3;
+      setReveals(items.map((_, index) => (picked.kind === 'photo' ? 0 : (length * (index + 1)) / (items.length + 1))));
+      setShown(items.length); setClip(picked); clearOutput(); setStage('preview');
+    } finally {
+      setGalleryOpen(false);
+    }
   });
   const reveal = () => {
     if (!recording || shown >= items.length) return;
     haptic.select();
-    setReveals((list) => [...list, (Date.now() - startedAt.current) / 1000]);
+    setReveals((list) => [...list, Math.max(0.05, (Date.now() - startedAt.current) / 1000)]);
     setShown((v) => v + 1);
   };
 
@@ -126,18 +168,23 @@ export default function CountdownScreen() {
       if (!still.current?.capture) throw new Error('Pick a photo first.');
       setShown(items.length); await nextFrame();
       const image = await still.current.capture();
+      photoOutputRef.current = image;
       setOutput(image);
       return image;
     }
     if (!clip || !overlay.current?.capture) throw new Error('Record your video first.');
     const frames: { uri: string; start: number }[] = [];
-    for (let count = 0; count <= reveals.length; count++) {
-      setShown(count); await nextFrame();
-      frames.push({ uri: await overlay.current.capture(), start: count === 0 ? 0 : reveals[count - 1] });
+    try {
+      for (let count = 0; count <= reveals.length; count++) {
+        setShown(count); await nextFrame();
+        frames.push({ uri: await overlay.current.capture(), start: count === 0 ? 0 : reveals[count - 1] });
+      }
+      const video = await composeTimed(clip.uri, frames);
+      setOutput(video);
+      return video;
+    } finally {
+      frames.forEach((f) => releaseCapture(f.uri));
     }
-    const video = await composeTimed(clip.uri, frames);
-    setOutput(video);
-    return video;
   };
   const save = () => run(async () => { const file = await produce(); await saveVideoToLibrary(file, clip?.kind === 'photo' ? 'photo' : 'video'); haptic.success(); setNotice('Saved to your photos.'); });
   const share = () => run(async () => {
@@ -183,7 +230,7 @@ export default function CountdownScreen() {
       </View>
     </>}
     <T v="footnote" tone="secondary" center style={{ marginTop: space.xl }}>Made on your phone. Nothing is uploaded unless you share it.</T>
-    <MusicPicker visible={picking} onClose={() => setPicking(false)} selected={items} limit={MAX_ITEMS} title="Add to your countdown" spotifyConnected={false}
+    <MusicPicker visible={picking} onClose={() => setPicking(false)} selected={items} limit={MAX_ITEMS} title="Add to your countdown" spotifyConnected={spotifyConnected}
       onToggle={(item) => setItems((list) => list.some((x) => x.id === item.id) ? list.filter((x) => x.id !== item.id) : [...list, item].slice(0, MAX_ITEMS))} />
   </Screen>;
 
@@ -191,31 +238,37 @@ export default function CountdownScreen() {
   return <View style={{ flex: 1, backgroundColor: '#000000', paddingTop: insets.top, paddingBottom: Math.max(insets.bottom, space.md) }}>
     <StatusBar style="light" />
     <View style={{ width: stageWidth, height: stageHeight, alignSelf: 'center', borderRadius: stageWidth < screen.width ? radius.lg : 0, overflow: 'hidden', backgroundColor: '#111111' }}>
-      <ViewShot ref={still} options={{ format: 'jpg', quality: 0.92, result: 'tmpfile', width: 1080, height: 1920 }} style={StyleSheet.absoluteFill}>
+      <ViewShot ref={still} options={{ format: 'jpg', quality: 0.92, result: 'tmpfile', width: captureWidth, height: captureHeight }} style={StyleSheet.absoluteFill}>
         <View collapsable={false} style={StyleSheet.absoluteFill}>
           {/* Front-camera clips are saved mirrored, the way the preview showed them, so nothing flips after recording. */}
-          {stage === 'camera' ? <CameraView ref={camera} style={StyleSheet.absoluteFill} facing={facing} mirror={facing === 'front'} mode="video" mute={!sound} videoQuality="1080p"
+          {stage === 'camera' ? <CameraView ref={camera} style={StyleSheet.absoluteFill} active={!galleryOpen} facing={facing} mirror={facing === 'front'} mode="video" mute={!sound} videoQuality="1080p"
             onCameraReady={() => setReady(true)} onMountError={(e) => setNotice(e.message)} />
-            : clip ? <Backdrop media={clip} /> : null}
-          <ViewShot ref={overlay} options={{ format: 'png', quality: 1, result: 'tmpfile', width: 1080, height: 1920 }} style={[StyleSheet.absoluteFill, { backgroundColor: 'transparent' }]}>
+            : clip ? <Backdrop media={clip} paused={busy} /> : null}
+          <ViewShot ref={overlay} options={{ format: 'png', quality: 1, result: 'tmpfile', width: captureWidth, height: captureHeight }} style={[StyleSheet.absoluteFill, { backgroundColor: 'transparent' }]}>
             <View collapsable={false} style={StyleSheet.absoluteFill}>
               <CountdownCard items={items} scores={scores} notes={lines} title={title} name={name} handle={handle} avatar={user?.avatar} revealed={stage === 'preview' && !busy ? reveals.length : shown} width={stageWidth} layout={layout} />
             </View>
           </ViewShot>
         </View>
       </ViewShot>
-      <LayoutGestures layout={layout} onChange={setLayout} width={stageWidth} height={stageHeight} enabled={!recording && !busy} />
+      <LayoutGestures layout={layout} onChange={changeLayout} onCommit={flushLayout} width={stageWidth} height={stageHeight} enabled={!recording && !busy} />
       <View style={styles.topBar}>
-        <IconButton icon="close" label="Close" onPress={() => { if (recording) { discard.current = true; stop(); } setStage('setup'); }} size={40} tone="white" filled={false} />
+        <IconButton icon="close" label="Close" onPress={() => { if (recordingRef.current) { discard.current = true; stop(); } clearOutput(); setStage('setup'); }} size={40} tone="white" filled={false} />
         {recording ? <View style={styles.timer}><View style={styles.dot} /><Text style={styles.timerText}>{seconds(elapsed)}</Text></View> : <View />}
-        {stage === 'camera' && !recording ? <IconButton icon="camera-reverse-outline" label="Flip camera" size={40} tone="white" filled={false} onPress={() => { setReady(false); setFacing((v) => (v === 'front' ? 'back' : 'front')); }} /> : <View />}
+        {stage === 'camera' && !recording ? <View style={{ flexDirection: 'row', gap: space.xs }}>
+          <Pressable accessibilityRole="switch" accessibilityState={{ checked: sound }} accessibilityLabel="Record sound" onPress={() => void toggleSound()} style={styles.pill}>
+            <Ionicons name={sound ? 'mic' : 'mic-off'} size={16} color="#FFFFFF" /><Text style={styles.pillText}>{sound ? 'Sound on' : 'Sound off'}</Text>
+          </Pressable>
+          {/* iOS fires onCameraReady only once per mount; only Android CameraX re-emits it on lens flip. */}
+          <IconButton icon="camera-reverse-outline" label="Flip camera" size={40} tone="white" filled={false} onPress={() => { if (Platform.OS === 'android') setReady(false); setFacing((v) => (v === 'front' ? 'back' : 'front')); }} />
+        </View> : <View />}
       </View>
       {busy && stage === 'preview' && <View style={styles.busy}><ActivityIndicator color="#FFFFFF" /><Text style={styles.busyText}>Making your video…</Text></View>}
     </View>
 
     <View style={{ flex: 1, justifyContent: 'center', paddingHorizontal: space.xl }}>
       {stage === 'camera' ? <View style={{ gap: space.md }}>
-        {!recording && <LayoutControls layout={layout} onChange={setLayout} />}
+        {!recording && <LayoutControls layout={layout} onChange={changeLayout} />}
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: space.xl }}>
         {!recording && <Pressable accessibilityRole="button" accessibilityLabel="Use a photo or video from your gallery" disabled={busy}
           onPress={() => void fromGallery()} style={styles.side}>
@@ -233,9 +286,9 @@ export default function CountdownScreen() {
         </Pressable>}
         </View>
       </View> : <View style={{ gap: space.sm }}>
-        {!busy && <LayoutControls layout={layout} onChange={setLayout} />}
+        {!busy && <LayoutControls layout={layout} onChange={changeLayout} />}
         <View style={{ flexDirection: 'row', gap: space.sm }}>
-          <Button label="Retake" icon="refresh" variant="secondary" size="md" style={{ flex: 1 }} disabled={busy} onPress={() => { setOutput(null); setReady(false); setReveals([]); setShown(0); setStage('camera'); }} />
+          <Button label="Retake" icon="refresh" variant="secondary" size="md" style={{ flex: 1 }} disabled={busy} onPress={() => { clearOutput(); setReady(false); setReveals([]); setShown(0); setStage('camera'); }} />
           <Button label="Save" icon="download-outline" size="md" style={{ flex: 1 }} disabled={busy} onPress={() => void save()} />
           <Button label="Share" icon="logo-instagram" variant="inverse" size="md" style={{ flex: 1 }} disabled={busy} onPress={() => void share()} />
         </View>
@@ -247,6 +300,8 @@ export default function CountdownScreen() {
 
 const styles = StyleSheet.create({
   topBar: { position: 'absolute', top: 0, left: 0, right: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: space.sm },
+  pill: { flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 36, paddingHorizontal: 12, borderRadius: radius.pill, backgroundColor: 'rgba(0,0,0,0.45)' },
+  pillText: { fontFamily: font.semibold, fontSize: 12, color: '#FFFFFF' },
   timer: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, minHeight: 30, borderRadius: radius.pill, backgroundColor: 'rgba(0,0,0,0.55)' },
   dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#FF3B30' },
   timerText: { fontFamily: font.semibold, fontSize: 13, color: '#FFFFFF', fontVariant: ['tabular-nums'] },

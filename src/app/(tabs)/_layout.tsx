@@ -1,24 +1,25 @@
 import { Tabs } from 'expo-router';
 import { ColorValue, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { haptic } from '../../ui/haptics';
 import { MiniPlayer } from '../../ui/preview';
 import { IconName, Ionicons } from '../../ui/primitives';
-import { FloatingTabBar, useTabBarSpace } from '../../ui/tabbar';
+import { BottomTabBarProps, FloatingTabBar, useTabBarSpace } from '../../ui/tabbar';
 import { useTheme } from '../../ui/theme';
 
 const icon = (outline: IconName, filled: IconName) => function TabIcon({ color, focused }: { color: ColorValue; focused: boolean }) {
   return <Ionicons name={focused ? filled : outline} size={24} color={color as string} />;
 };
 
+const renderTabBar = (props: BottomTabBarProps) => <FloatingTabBar {...props} />;
+
 export default function TabsLayout() {
   const { c } = useTheme();
   const expanded = useWindowDimensions().width >= 768;
   const insets = useSafeAreaInsets();
   const barSpace = useTabBarSpace();
-  return <View style={{ flex: 1 }}><Tabs screenListeners={{ tabPress: () => haptic.select() }}
+  return <View style={{ flex: 1 }}><Tabs
     // Phones get the floating capsule; tablets and desktop web keep a side rail.
-    tabBar={expanded ? undefined : (props) => <FloatingTabBar {...props} />}
+    tabBar={renderTabBar}
     screenOptions={{
       headerShown: false,
       tabBarPosition: expanded ? 'left' : 'bottom',

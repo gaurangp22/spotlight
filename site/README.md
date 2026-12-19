@@ -1,19 +1,15 @@
 # Riffs landing page
 
-A Next.js static site: what Riffs is, and where to download it. It lives apart from the Expo app.
+This is a static Next.js export. Run `npm ci` from this directory, then `npm run dev` to preview it on port 3005. Run `npm run build` for the production output in `site/out`. Run `npm start` to preview the export on port 3005. Serve that directory at the site origin.
 
-```bash
-cd site
-npm install
-npm run dev      # http://localhost:3005
-npm run build    # static files in site/out/, host anywhere
-```
+Set these public variables at build time.
 
-Store links come from environment variables at build time. Each button says "Coming soon" until its link is set:
+- `NEXT_PUBLIC_SITE_URL` is the full HTTPS landing page origin used by social previews.
+- `NEXT_PUBLIC_WEB_APP_URL` is the separate Expo web app origin used by the app, create, clubs, discovery, trivia, legal and feedback links.
+- `NEXT_PUBLIC_IOS_URL` and `NEXT_PUBLIC_ANDROID_URL` are optional published listings. Unconfigured stores stay hidden.
 
-- `NEXT_PUBLIC_IOS_URL`: App Store listing
-- `NEXT_PUBLIC_ANDROID_URL`: Play Store listing or APK
-- `NEXT_PUBLIC_WEB_APP_URL`: optional "Open in browser" button
-- `NEXT_PUBLIC_SITE_URL`: canonical URL for social previews (set it once you have a domain; defaults to `http://localhost:3000`)
+The sample round runs entirely in the browser. It works even without a configured API. This page bundles Inter locally with its license, an original turntable illustration and the Riffs wordmark. Album covers load from the catalog URLs in `app/covers.ts`. The page honors reduced motion.
 
-Brand images in `public/` and the icons in `app/` are copies of `assets/brand/` in the app. Regenerate them with `node scripts/brand-from-logo.cjs` and copy them again.
+## Existing Riffs alpha
+
+The Vercel project uses the site directory. Its production build runs build-alpha.mjs and serves the landing page at / and Expo Router at /app. Enable access to repository files outside the root directory. Production links use https://riffs-mu.vercel.app/app and the API is https://spotlight-68sx.onrender.com. Keep the Render browser origin at https://riffs-mu.vercel.app without a path. The local npm run build still builds the landing page alone.

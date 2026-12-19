@@ -6,7 +6,7 @@
 
 **Music, in your own order.**
 
-Music opinions, with somewhere to go. Post a hot take, let friends settle a two-pick poll, rate songs and albums, and find people who hear music the way you do. The app shows songs, albums, and artists; the server retains the other catalog integrations.
+Pick a winner in the Daily Duel, post a hot take, let friends settle a poll, rate songs and albums, and find people who hear music the way you do.
 
 ![Expo SDK 57](https://img.shields.io/badge/Expo_SDK-57-000020?logo=expo&logoColor=white)
 ![React Native 0.86](https://img.shields.io/badge/React_Native-0.86-087EA4?logo=react&logoColor=white)
@@ -19,6 +19,58 @@ Music opinions, with somewhere to go. Post a hot take, let friends settle a two-
 </div>
 
 ---
+
+## Daily listening
+
+Home combines the Daily Duel, five-question trivia and Daily Drop. Daily Drop picks up to two recommendations based on listening taste and reserves space for discovery. It uses a rotating catalog if providers are slow or no preferences exist yet. The same account gets the same three tracks until midnight UTC. Each choice is final for that round. Saves go into the private library. The seven-day strip counts one activity per vote, completed quiz or completed three-track drop per UTC day.
+
+## Moving your ratings
+
+Go to Create → Import ratings. Paste CSV or tab-separated rows from a spreadsheet. Choose a category and a five- or ten-point scale. Include Title and Rating columns and optionally Artist, Album and Review. Use up to 30 rows per batch. Review uncertain titles, correct matches and exclude unwanted rows. The import skips duplicate catalog IDs, creates private reviews and appends new picks in descending input score within each tier. Riffs then recalculates scores in that category, including existing picks. Keep the original file if exact numeric scores matter.
+
+## How home ranks posts
+
+For you retrieves pages using a snapshot of taste, follows and freshness. A second pass mixes each 30-post page using recent interactions, explicit feedback, unique reactions and commenters, and variety across authors and records. Recent opens and repeated authors are discounted. This is a rules-based system. It does not track time spent scrolling. Use the controls above a post for More like this, Not interested or Save for later. Clear feedback in Settings. Following is chronological. Trending selects up to 30 posts from the newest 200 public human-authored posts of the last seven days. It discounts older conversations and counts each participating account once per post, excluding self-engagement and blocked accounts.
+
+The admin stats report counts unique participants, listeners finishing a drop, people completing all three activities on the same day, and consecutive-day participants in the last seven UTC days. These are observed counts, not proof of improved retention. Check signup cohort retention alongside them.
+
+## Discover and collect
+
+- **Pulse in Discover** opens public artist rooms, follower activity and Pitchfork headlines. Use the Rooms, Now playing and News shortcuts. A room shows the latest 60 public single-artist takes. Open a take for replies or reporting. Updates pause in the background.
+- **Now playing** shares a chosen song or album with followers for 15 minutes. Choose Stop sharing at any time. The private diary stays separate. A connected Spotify account can check current playback before sharing.
+- **Profile → Library → Vinyl wall** displays up to 12 hand-picked records. Tap a sleeve and use the arrows to move it. Changes stay local until you save the public wall.
+- **Discover → grid** opens eight categories. Rank across categories or score within one. Open another person's profile to compare shared ratings, sorted by biggest difference. Heart highlights on the album results screen mark favourite tracks.
+- **Fan badges** use public Loved ratings of songs and albums. Three by the same artist earns a fan badge. Ten earns superfan. The profile shows the artist with the most qualifying ratings.
+
+## Guess my top 5
+
+Open Create and choose **Start ranking**. Pick five tracks, artists or albums, put them in order and publish. **Challenge friends** shares a playable link. Friends can guess without signing up, undo picks, check exact positions, share a score and remix the five into their own ranking. Publishing requires an account.
+
+Discover → Challenges shows other people's public rankings with at least five items. The game uses the first five picks in the current version of a ranking. Editing the list changes the game. Guests can play and share their result without creating an account. Signed-in players can publish or remove their best score. The server grades submissions and clears scores when the picks change or the ranking goes private. This is a casual game since opening the original ranking reveals the answer.
+
+### Playing from a shared link
+
+A guest can check a Top 5 before signing up. Signup from the result keeps the latest round on this device for up to 30 days (24 hours as a guest). Home lets players reopen or clear it. A changed list starts a fresh game. No guesses go in the URL. Only the explicit scoreboard action submits a score. A player can deselect the follow option during signup.
+
+Friend passes open the sender’s latest public game and a signed-in comparison with rateable picks. Home rotates recent public rankings from followed accounts and shows recent scoreboard activity. Admin stats include invited signups over 56 days, how many subsequently brought in a friend, and how many returned the next UTC day among those with a complete observation day. These figures count accepted invites, not link views.
+
+### Instagram Stories and friend passes
+
+Open Profile → Friends or share a public Top 5. Challenge, score and invite cards export as 1080 × 1920 PNGs with an optional QR code. The post format is 1080 × 1350. Copy the sticker link and paste it into Instagram’s Link sticker manually.
+
+Set EXPO_PUBLIC_WEB_URL to the public HTTPS Expo web app with route fallback for /guess and /join. Set EXPO_PUBLIC_META_APP_ID for the direct Instagram Stories action and rebuild native apps for 2.1.0 with the new share plugin. Test on physical devices with Instagram installed. Saving and system sharing work independently of the Meta ID.
+
+## Web release
+
+Set `EXPO_PUBLIC_API_URL` to the deployed HTTPS API and `EXPO_PUBLIC_WEB_URL` to the web app origin. Use `npm run build:web` to rebuild with a clean Metro cache and verify the API address in the exported entry bundle. Serve `dist` with a fallback to `index.html` for client routes. The build writes a Netlify-style `_redirects` file. Configure the equivalent rewrite on other hosts. Test a fresh browser opening a shared `/guess/<id>` URL directly.
+
+Set the API's `WEB_APP_URL` to the same web origin and include it in `ALLOWED_ORIGINS`. Run `npm --prefix server run preflight` against the actual production environment. See [release evidence](READINESS.md).
+
+## Daily Duel
+
+Home shows the same two albums to everyone until midnight UTC (5:30 am in India). Guests can preview the split. Sign in and tap an album to vote. Tap the other album to switch sides. Reopen the compact result to change your vote or rate your pick.
+
+The API rotates 22 albums through 231 unique pairs. Keep the order in `server/duel-albums.mjs` stable during a cycle, since the date and order determine the pair. Deploy the API before the client. Startup adds `duel_votes` automatically. Votes are unique per account and UTC day, and account deletion removes them. Suspended accounts are excluded from totals.
 
 ## Why Riffs
 
@@ -56,7 +108,7 @@ Most apps tell you what to watch and listen to. Riffs is about what you *think* 
 | **Listening diary** | Privately log songs, albums, or artists and clear your diary. These are manual entries, not automatic tracking or inferred plays. |
 | **Account preferences** | Control new messages/group invitations and push alerts, or verify an existing account email. Signup requires an email code when delivery is configured. |
 | **Privacy controls** | Public, followers-only, or private posts and ratings, enforced on the server. Community averages only count ratings the viewer may see. Block and report built in. |
-| **Share cards** | Takes, polls, rankings, reviews, pods, and top fives as Night, Paper, and Red templates in 4:5 and 9:16, exported through the native share sheet (or downloaded on web). Poll share cards invite voting without exposing a hidden tally. |
+| **Share cards** | Takes, polls, rankings, reviews, pods, and top fives as Night, Lime, Paper, and Red templates in 4:5 and 9:16, exported through the native share sheet (or downloaded on web). Poll share cards invite voting without exposing a hidden tally. |
 
 ### Where the catalog comes from
 
@@ -68,18 +120,26 @@ You don’t need your own media database. Searches go to free public catalogs, a
 
 | Category | Source | Setup |
 |---|---|---|
-| Songs, albums, podcasts | Apple iTunes Search API, called from the device | None |
+| Songs, albums, podcasts | Apple iTunes Search API through the server | None |
 | Artists | Deezer, through the API server | None |
 | TV shows | TVmaze, through the API server | None |
 | Books | Open Library, through the API server | None |
-| Movies | TMDB, through the API server | `TMDB_API_KEY` (free). Hidden until set |
+| Movies | Apple catalog, or TMDB when configured | Optional TMDB_API_KEY |
+| Games | Steam search through the API server | None |
+| Music headlines | Pitchfork RSS, cached for 15 minutes | None |
 | Songs, albums, artists (optional) | Spotify, through the API server | `SPOTIFY_CLIENT_ID` + `SPOTIFY_CLIENT_SECRET` |
 
 With a Spotify client secret configured, music search switches to Spotify for everyone, using the server’s own app token. Catalog search uses the server’s credentials. Optional personal account connections have separate provider access and quota requirements; see the Spotify setup section below.
 
+### Connected library imports
+
+Public playlist links and pasted track lists work without a personal account connection, subject to provider availability. Spotify login requires SPOTIFY_CLIENT_ID and SPOTIFY_REDIRECT_URI plus a matching WEB_APP_URL. The browser callback is /spotify-callback. Verify private playlist access, top tracks, current playback and disconnect before enabling for users. Existing connections may need to grant playback permission again.
+
+Apple Music library import is optional on web. Build with EXPO_PUBLIC_MUSICKIT_TOKEN only for a short-lived, origin-restricted public MusicKit developer token. Keep all signing keys outside the app and repository. Without a token the connect button stays hidden. Account imports start private. The Apple picker requests disconnection on close. Verify consent, expiry, cancellation, library access and disconnection using a real subscription before release. Native Apple Music account connection and automatic background listening sync remain unavailable.
+
 ## Design
 
-Riffs is designed to feel at home next to first-party apps: large collapsing titles, inset grouped lists, spring-based press feedback, haptics on every meaningful action, and an established dark theme with coral actions.
+Riffs is designed to feel at home next to first-party apps: large collapsing titles, inset grouped lists, spring-based press feedback, haptics on every meaningful action, and a dark theme with lime accents.
 
 - **Type:** Inter, on a single type scale modelled on platform text styles (`src/ui/theme.ts`).
 - **Colour:** black and charcoal surfaces with coral actions and readable white text.

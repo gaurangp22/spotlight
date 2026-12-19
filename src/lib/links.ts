@@ -1,7 +1,7 @@
 import { Platform, Share } from 'react-native';
 import { API_URL } from './api';
 
-const web = process.env.EXPO_PUBLIC_WEB_URL?.replace(/\/$/, '');
+const web = process.env.EXPO_PUBLIC_WEB_URL?.replace(/\/$/, '') || (Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.origin : '');
 // The API serves public preview pages, so links still work for people who don't have the app.
 const publicBase = web || (/^https?:\/\//.test(API_URL) ? API_URL : '');
 

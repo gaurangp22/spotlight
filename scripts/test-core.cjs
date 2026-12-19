@@ -19,7 +19,13 @@ console.log('Comparison checks passed: identical, reversed, empty, and partial-o
 const playlistOutput = ts.transpileModule(fs.readFileSync('src/lib/playlist.ts', 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
 const playlistShim = { exports: {} };
 new Function('module', 'exports', playlistOutput)(playlistShim, playlistShim.exports);
-const { parseTrackList } = playlistShim.exports;
+const { parseTrackList, parseRatings } = playlistShim.exports;
+assert.deepEqual(parseRatings('Title,Artist,Rating,Review\n"Hello, Goodbye",The Beatles,4.5,"Good, really"',5), [{title:'Hello, Goodbye',artist:'The Beatles',score:9,review:'Good, really'}]);
+assert.equal(parseRatings('Title,Album,Rating\nReckoner,In Rainbows,10',10)[0].album, 'In Rainbows');
+assert.throws(() => parseRatings('Title,Rating\nTest,6',5));
+assert.throws(() => parseRatings('Title,Rating\nTest,',5));
+assert.equal(parseRatings('Title\tRating\nTest\t0',10)[0].score,0);
+assert.deepEqual(parseTrackList('Name\tArtist\tAlbum\r\nHello, Goodbye\tThe Beatles\t1'), [{ title: 'Hello, Goodbye', artist: 'The Beatles' }]);
 assert.deepEqual(parseTrackList('No Surprises | Radiohead\nNights - Frank Ocean'), [{ title: 'No Surprises', artist: 'Radiohead' }, { title: 'Nights', artist: 'Frank Ocean' }]);
 assert.deepEqual(parseTrackList('Track URI,Track Name,Artist Name(s)\nspotify:track:1,"Hello, Goodbye","The Beatles"'), [{ title: 'Hello, Goodbye', artist: 'The Beatles' }]);
 assert.equal(parseTrackList(Array.from({ length: 150 }, (_, i) => `Song ${i} | Artist`).join('\n')).length, 100);

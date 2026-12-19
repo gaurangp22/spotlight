@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import { ImageStyle, Platform, StyleSheet, TextStyle, useColorScheme, ViewStyle } from 'react-native';
+import React, { createContext, useContext, useMemo } from 'react';
+import { Appearance, ImageStyle, Platform, StyleSheet, TextStyle, useColorScheme, ViewStyle } from 'react-native';
 
 // Riffs follows Apple's Human Interface Guidelines: system grouped backgrounds, quiet chrome, one accent,
 // and album art supplying the colour. Light and dark follow the device setting.
@@ -8,10 +8,10 @@ import { ImageStyle, Platform, StyleSheet, TextStyle, useColorScheme, ViewStyle 
 // Contrast (WCAG AA): body text ≥ 15:1, secondary ≥ 5:1 on every surface it sits on; accent text ≥ 4.6:1;
 // ink on accent fills ≥ 12:1.
 const light = {
-  bg: '#F2F2F7', surface: '#FFFFFF', elevated: '#FFFFFF', fill: '#EEEEF2', fillStrong: '#E1E1E6',
-  text: '#000000', secondary: '#6C6C70', tertiary: '#AEAEB2',
+  bg: '#F6F5F3', surface: '#FFFFFF', elevated: '#FFFFFF', fill: '#EAE9E6', fillStrong: '#DEDDD9',
+  text: '#000000', secondary: '#626267', tertiary: '#79797F',
   separator: 'rgba(60,60,67,0.18)', hairline: 'rgba(60,60,67,0.22)', border: 'rgba(60,60,67,0.08)',
-  accent: '#3F6E00', accentFill: '#B4F03A', accentSoft: 'rgba(120,180,0,0.14)', onAccent: '#0B0B0C',
+  accent: '#3F6E00', accentFill: '#C2F739', accentSoft: 'rgba(120,180,0,0.14)', onAccent: '#0B0B0C',
   violet: '#7A38C4', violetSoft: 'rgba(175,82,222,0.12)',
   heart: '#F0443A', heartSoft: 'rgba(240,68,58,0.10)',
   danger: '#D70015', success: '#248A3D', scrim: 'rgba(0,0,0,0.4)', inverse: '#000000', onInverse: '#FFFFFF',
@@ -20,8 +20,8 @@ const light = {
   glowA: '#C6FF3D', glowB: '#2EE6C5', onGlow: '#0B0B0C',
 };
 const dark: typeof light = {
-  bg: '#000000', surface: '#1C1C1E', elevated: '#2C2C2E', fill: '#2C2C2E', fillStrong: '#3A3A3C',
-  text: '#FFFFFF', secondary: '#98989F', tertiary: '#636366',
+  bg: '#000000', surface: '#18181B', elevated: '#2C2C2E', fill: '#2C2C2E', fillStrong: '#3A3A3C',
+  text: '#FFFFFF', secondary: '#B1B1B7', tertiary: '#949499',
   separator: 'rgba(84,84,88,0.55)', hairline: 'rgba(84,84,88,0.65)', border: 'rgba(255,255,255,0.06)',
   accent: '#C6FF3D', accentFill: '#C6FF3D', accentSoft: 'rgba(198,255,61,0.14)', onAccent: '#0B0B0C',
   violet: '#D08CFF', violetSoft: 'rgba(191,90,242,0.18)',
@@ -32,6 +32,20 @@ const dark: typeof light = {
 };
 export type Palette = typeof light;
 export const palettes = { light, dark };
+
+type ThemeValue = { readonly c: Palette; readonly dark: boolean; readonly scheme: 'light' | 'dark' };
+const themeValues: Record<'light' | 'dark', ThemeValue> = {
+  light: { c: light, dark: false, scheme: 'light' },
+  dark: { c: dark, dark: true, scheme: 'dark' },
+};
+const AppThemeContext = createContext<ThemeValue | null>(null);
+
+/** Calls `useColorScheme()` once at the root so primitives do not register hundreds of Appearance listeners. */
+export function AppThemeProvider({ children }: { children: React.ReactNode }) {
+  const scheme = useColorScheme() === 'dark' ? 'dark' : 'light';
+  const value = themeValues[scheme];
+  return React.createElement(AppThemeContext.Provider, { value }, children);
+}
 
 /** Apple system colours for icon tiles and category markers; white glyphs sit on them, as in Settings. */
 export const tints = {
@@ -56,11 +70,11 @@ export type Weight = keyof typeof font;
 // The iOS Dynamic Type scale (Large) in Inter, with Inter's wider default tracking pulled in.
 export const type = {
   display: { fontFamily: font.heavy, fontSize: 40, lineHeight: 44, letterSpacing: -1.2 },
-  largeTitle: { fontFamily: font.bold, fontSize: 34, lineHeight: 41, letterSpacing: -1 },
-  title1: { fontFamily: font.bold, fontSize: 28, lineHeight: 34, letterSpacing: -0.7 },
-  title2: { fontFamily: font.bold, fontSize: 22, lineHeight: 28, letterSpacing: -0.45 },
-  title3: { fontFamily: font.semibold, fontSize: 20, lineHeight: 25, letterSpacing: -0.4 },
-  headline: { fontFamily: font.semibold, fontSize: 17, lineHeight: 22, letterSpacing: -0.4 },
+  largeTitle: { fontFamily: font.heavy, fontSize: 32, lineHeight: 38, letterSpacing: -1.15 },
+  title1: { fontFamily: font.heavy, fontSize: 26, lineHeight: 32, letterSpacing: -0.7 },
+  title2: { fontFamily: font.heavy, fontSize: 22, lineHeight: 28, letterSpacing: -0.45 },
+  title3: { fontFamily: font.bold, fontSize: 20, lineHeight: 25, letterSpacing: -0.4 },
+  headline: { fontFamily: font.bold, fontSize: 17, lineHeight: 22, letterSpacing: -0.4 },
   body: { fontFamily: font.regular, fontSize: 17, lineHeight: 24, letterSpacing: -0.35 },
   callout: { fontFamily: font.regular, fontSize: 16, lineHeight: 21, letterSpacing: -0.3 },
   subhead: { fontFamily: font.regular, fontSize: 15, lineHeight: 20, letterSpacing: -0.2 },
@@ -77,10 +91,10 @@ export type TypeVariant = keyof typeof type;
 
 export const space = { xxs: 4, xs: 6, sm: 8, md: 12, lg: 16, xl: 20, xxl: 28, xxxl: 40 } as const;
 export const radius = { xs: 6, sm: 10, md: 14, lg: 20, xl: 28, pill: 999 } as const;
-export const gutter = 20;
+export const gutter = 16;
 /** Removes the browser focus ring from text inputs; the field border shows focus instead. */
 export const noOutline: TextStyle = Platform.OS === 'web' ? { outlineWidth: 0 } : {};
-export const maxContent = 680;
+export const maxContent = 640;
 
 /** iOS continuous corners (squircles) where supported; harmless elsewhere. */
 export const curve = Platform.OS === 'ios' ? ({ borderCurve: 'continuous' } as const) : {};
@@ -96,9 +110,11 @@ export function shadow(c: Palette, level: 1 | 2 | 3 = 1): ViewStyle {
   })!;
 }
 
-export function useTheme() {
-  const scheme = useColorScheme() === 'dark' ? 'dark' : 'light';
-  return { c: palettes[scheme], dark: scheme === 'dark', scheme } as const;
+export function useTheme(): ThemeValue {
+  const ctx = useContext(AppThemeContext);
+  if (ctx) return ctx;
+  const scheme = Appearance.getColorScheme() === 'dark' ? 'dark' : 'light';
+  return themeValues[scheme];
 }
 
 type NamedStyles = Record<string, ViewStyle | TextStyle | ImageStyle>;

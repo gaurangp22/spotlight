@@ -3,7 +3,7 @@ import { DarkTheme, DefaultTheme, ErrorBoundaryProps, Stack, ThemeProvider } fro
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import * as SystemUI from 'expo-system-ui';
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
 import { View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppProvider } from '../store/AppContext';
@@ -11,43 +11,56 @@ import { usePushNotifications } from '../lib/push';
 import { Toast } from '../ui/components';
 import { PreviewProvider } from '../ui/preview';
 import { Button, Ionicons, T } from '../ui/primitives';
-import { space, useTheme } from '../ui/theme';
+import { AppThemeProvider, space, useTheme } from '../ui/theme';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
 SplashScreen.setOptions({ duration: 250, fade: true });
 function PushNavigation() { usePushNotifications(); return null; }
 
-export default function RootLayout() {
+function RootShell() {
   const { c, dark } = useTheme();
   const [fontsLoaded, fontError] = useFonts({ Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold, Inter_800ExtraBold });
-  const ready = fontsLoaded || !!fontError;
+  const fontsReady = fontsLoaded || !!fontError;
   useEffect(() => { SystemUI.setBackgroundColorAsync(c.bg).catch(() => {}); }, [c.bg]);
-  // AppProvider hides the splash once the session and drafts are restored.
-  if (!ready) return null;
 
-  const base = dark ? DarkTheme : DefaultTheme;
-  const navTheme = { ...base, colors: { ...base.colors, background: c.bg, card: c.bg, text: c.text, border: c.hairline, primary: c.accent } };
-  return <SafeAreaProvider>
-    <ThemeProvider value={navTheme}>
-      <AppProvider>
-        <PushNavigation />
-        <PreviewProvider>
-        <StatusBar style={dark ? 'light' : 'dark'} />
-        <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: c.bg }, animation: 'slide_from_right', gestureEnabled: true }}>
-          <Stack.Screen name="(tabs)" />
-          <Stack.Screen name="auth" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
-          <Stack.Screen name="share/[id]" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
-          <Stack.Screen name="battle" options={{ presentation: 'fullScreenModal', animation: 'fade_from_bottom', gestureEnabled: false }} />
-          <Stack.Screen name="rate" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
-          <Stack.Screen name="album-rate" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
-          <Stack.Screen name="share/top" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
-          <Stack.Screen name="video" options={{ presentation: 'fullScreenModal', animation: 'fade_from_bottom', gestureEnabled: false }} />
-        </Stack>
-        <Toast />
-        </PreviewProvider>
-      </AppProvider>
-    </ThemeProvider>
-  </SafeAreaProvider>;
+  const navTheme = useMemo(() => {
+    const base = dark ? DarkTheme : DefaultTheme;
+    return { ...base, colors: { ...base.colors, background: c.bg, card: c.bg, text: c.text, border: c.hairline, primary: c.accent } };
+  }, [dark, c.bg, c.text, c.hairline, c.accent]);
+
+  // Mount AppProvider immediately so SecureStore + AsyncStorage hydrate in parallel with font loading.
+  return (
+    <SafeAreaProvider>
+      <ThemeProvider value={navTheme}>
+        <AppProvider fontsReady={fontsReady}>
+          <PushNavigation />
+          <PreviewProvider>
+            <StatusBar style={dark ? 'light' : 'dark'} />
+            <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: c.bg }, animation: 'slide_from_right', gestureEnabled: true }}>
+              <Stack.Screen name="(tabs)" />
+              <Stack.Screen name="auth" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
+              <Stack.Screen name="share/[id]" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
+              <Stack.Screen name="battle" options={{ presentation: 'fullScreenModal', animation: 'fade_from_bottom', gestureEnabled: false }} />
+              <Stack.Screen name="countdown" options={{ presentation: 'fullScreenModal', animation: 'fade_from_bottom', gestureEnabled: false }} />
+              <Stack.Screen name="rate" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
+              <Stack.Screen name="album-rate" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
+              <Stack.Screen name="share/top" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
+              <Stack.Screen name="video" options={{ presentation: 'fullScreenModal', animation: 'fade_from_bottom', gestureEnabled: false }} />
+            </Stack>
+            <Toast />
+          </PreviewProvider>
+        </AppProvider>
+      </ThemeProvider>
+    </SafeAreaProvider>
+  );
+}
+
+export default function RootLayout() {
+  return (
+    <AppThemeProvider>
+      <RootShell />
+    </AppThemeProvider>
+  );
 }
 
 /** Last-resort recovery screen: a render error never leaves the user on a blank page. */

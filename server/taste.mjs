@@ -131,12 +131,12 @@ const share = (row, weight, via) => {
  * @param visibleSQL/viewerArgs the post visibility rule, so a twin's private ratings never leak into picks.
  */
 export function tasteService({ db, catalog, fetcher = fetch, match, visibleSQL, viewerArgs, ttl = 10 * 60000 }) {
-  const profiles = new Map(), related = new Map(), picks = new Map();
+  const profiles = new Map(), related = new Map(), picks = new Map(), inflightRelated = new Map(), inflightPicks = new Map();
   const remember = (map, key, value, max) => { if (map.size >= max) map.delete(map.keys().next().value); map.set(key, value); };
 
   async function signals(userId) {
     const me = await db.get('SELECT handle, favorite_artists FROM users WHERE id=?', userId);
-    const [ratings, likes, opens, savedItems, savedPosts, history, shared, posted, contributed] = await Promise.all([
+    const [ratings, likes, opens, savedItems, savedPosts, history, shared, posted, contributed, tuned] = await Promise.all([
       db.all('SELECT item, score, updated_at AS at FROM ratings WHERE user_id=? ORDER BY updated_at DESC LIMIT 300', userId),
       db.all(`SELECT p.items, coalesce(e.created_at, p.created_at) AS at FROM reactions r JOIN posts p ON p.id=r.post_id
         LEFT JOIN post_engagements e ON e.user_id=r.user_id AND e.post_id=r.post_id AND e.kind='like' WHERE r.user_id=? AND p.user_id<>? ORDER BY at DESC LIMIT 150`, userId, userId),
@@ -148,6 +148,8 @@ export function tasteService({ db, catalog, fetcher = fetch, match, visibleSQL, 
       // Your own rankings, mood boards, pods, and takes; reviews are already counted through ratings.
       db.all("SELECT items, updated_at AS at FROM posts WHERE user_id=? AND kind<>'review' ORDER BY updated_at DESC LIMIT 60", userId),
       db.all("SELECT items, updated_at AS at FROM posts WHERE kind='pod' AND user_id<>? AND items LIKE ? ORDER BY updated_at DESC LIMIT 30", userId, `%"addedBy":"@${me?.handle || '-'}"%`),
+      db.all(`SELECT p.items, f.choice, f.created_at AS at FROM feed_feedback f JOIN posts p ON p.id=f.post_id
+        WHERE f.user_id=? AND ${visibleSQL} ORDER BY f.created_at DESC LIMIT 80`, userId, ...viewerArgs(userId)),
     ]);
     const one = (rows, weight, via) => rows.flatMap((r) => { const item = parse(r.item); return item ? [{ item, weight: typeof weight === 'function' ? weight(r) : weight, at: r.at, via }] : []; });
     const mine = `@${me?.handle}`;
@@ -157,24 +159,30 @@ export function tasteService({ db, catalog, fetcher = fetch, match, visibleSQL, 
       ...one(ratings, (r) => (r.score - 5) / 5, 'rated'),
       // Every diary entry counts, so songs someone keeps logging rise on repeat plays.
       ...one(savedItems, 0.7, 'saved'), ...one(history, 0.3, 'logged'), ...one(shared, 0.6, 'shared'),
+      ...tuned.flatMap(r => share(r, r.choice === 'more' ? 1.25 : -1.5, 'feedback')),
       ...posted.flatMap((r) => share(r, 0.8, 'posted')),
       ...contributed.flatMap((r) => (parse(r.items) || []).filter((i) => i?.addedBy === mine).map((item) => ({ item, weight: 0.5, at: r.at, via: 'posted' }))),
       ...likes.flatMap((r) => share(r, 0.5, 'liked')), ...savedPosts.flatMap((r) => share(r, 0.5, 'saved')), ...opens.flatMap((r) => share(r, 0.15, 'opened')),
-    ].filter((s) => s.item && typeof s.item === 'object' && (s.item.title || s.item.artist));
+    ].filter((s) => s.item && typeof s.item === 'object' && ['song', 'artist', 'album'].includes(s.item.kind) && (s.item.title || s.item.artist));
   }
 
   /** Deezer's related artists for one name, cached for a day. Failures cache briefly as empty. */
   async function relatedTo(name, deezerId) {
     const hit = related.get(name);
     if (hit && hit.until > Date.now()) return hit.names;
+    if (inflightRelated.has(name)) return inflightRelated.get(name);
     const get = async (url) => { const r = await fetcher(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(2500) }); if (!r.ok) throw new Error('related'); return r.json(); };
-    let names = [];
-    try {
-      const id = deezerId || (await get(`https://api.deezer.com/search/artist?${new URLSearchParams({ q: name, limit: '1' })}`)).data?.[0]?.id;
-      if (id && /^\d+$/.test(String(id))) names = ((await get(`https://api.deezer.com/artist/${id}/related?limit=12`)).data || []).map((a) => String(a?.name || '').toLowerCase().slice(0, 150)).filter(Boolean);
-      remember(related, name, { names, until: Date.now() + DAY }, 1000);
-    } catch { remember(related, name, { names, until: Date.now() + 10 * 60000 }, 1000); }
-    return names;
+    const pending = (async () => {
+      let names = [];
+      try {
+        const id = deezerId || (await get(`https://api.deezer.com/search/artist?${new URLSearchParams({ q: name, limit: '1' })}`)).data?.[0]?.id;
+        if (id && /^\d+$/.test(String(id))) names = ((await get(`https://api.deezer.com/artist/${id}/related?limit=12`)).data || []).map((a) => String(a?.name || '').toLowerCase().slice(0, 150)).filter(Boolean);
+        remember(related, name, { names, until: Date.now() + DAY }, 1000);
+      } catch { remember(related, name, { names, until: Date.now() + 10 * 60000 }, 1000); }
+      return names;
+    })().finally(() => inflightRelated.delete(name));
+    inflightRelated.set(name, pending);
+    return pending;
   }
 
   /**
@@ -186,14 +194,16 @@ export function tasteService({ db, catalog, fetcher = fetch, match, visibleSQL, 
     const mine = await db.all('SELECT item_id, score, item FROM ratings WHERE user_id=?', userId);
     if (mine.length < 3) return [];
     const candidates = (await db.all(`SELECT DISTINCT r2.user_id AS id FROM ratings r1 JOIN ratings r2 ON r2.item_id=r1.item_id AND r2.user_id<>r1.user_id
-      JOIN users u ON u.id=r2.user_id WHERE r1.user_id=? AND u.is_bot=0 LIMIT 60`, userId)).map((r) => r.id);
+      JOIN users u ON u.id=r2.user_id WHERE r1.user_id=? AND u.is_bot=0 AND u.suspended=0
+      AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.user_id=? AND b.blocked_id=u.id) OR (b.blocked_id=? AND b.user_id=u.id)) LIMIT 60`, userId, userId, userId)).map((r) => r.id);
     if (!candidates.length) return [];
     const rows = await db.all(`SELECT r.user_id, r.item_id, r.score, r.item, u.handle FROM ratings r JOIN posts p ON p.id=r.post_id JOIN users u ON u.id=r.user_id
       WHERE r.user_id IN (${candidates.map(() => '?').join(',')}) AND ${visibleSQL} LIMIT 20000`, ...candidates, ...viewerArgs(userId));
     const byUser = new Map();
-    for (const r of rows) byUser.set(r.user_id, [...(byUser.get(r.user_id) || []), r]);
-    const rated = new Set(mine.map((r) => r.item_id));
-    const twins = [...byUser.values()].map((theirs) => ({ theirs, percent: match(mine, theirs).percent }))
+    for (const r of rows) { let list = byUser.get(r.user_id); if (!list) { list = []; byUser.set(r.user_id, list); } list.push(r); }
+    const parsedMine = mine.map((r) => ({ item_id: r.item_id, score: r.score, item: typeof r.item === 'string' ? JSON.parse(r.item) : r.item }));
+    const rated = new Set(parsedMine.map((r) => r.item_id));
+    const twins = [...byUser.values()].map((theirs) => ({ theirs, percent: match(parsedMine, theirs).percent }))
       .filter((t) => t.percent !== null && t.percent >= 40).sort((a, b) => b.percent - a.percent).slice(0, 5);
     const found = new Map();
     for (const { theirs, percent } of twins) for (const r of theirs) {
@@ -233,6 +243,7 @@ export function tasteService({ db, catalog, fetcher = fetch, match, visibleSQL, 
   function invalidate(userId) {
     profiles.delete(userId);
     for (const key of picks.keys()) if (key.startsWith(`${userId}:`)) picks.delete(key);
+    for (const key of inflightPicks.keys()) if (key.startsWith(`${userId}:`)) inflightPicks.delete(key);
   }
 
   /**
@@ -243,44 +254,49 @@ export function tasteService({ db, catalog, fetcher = fetch, match, visibleSQL, 
   async function recommendations(userId, kind, country = 'US') {
     const key = `${userId}:${kind}:${country}`, hit = picks.get(key);
     if (hit && hit.until > Date.now()) return hit.value;
-    const p = await profile(userId);
-    const artists = p.artists.filter((a) => a.weight > 0.1), genres = p.genres.filter((g) => g.weight > 0.1);
-    let value = { items: [], personalized: false, basis: [] };
-    if (artists.length || genres.length || p.twins.length) {
-      const disliked = new Set(p.artists.filter((a) => a.weight < 0).map((a) => a.name));
-      // Catalogs list the same song under several IDs (remasters, deluxe editions), so rated songs also match by title and artist.
-      const ratedRows = await db.all('SELECT item_id, item FROM ratings WHERE user_id=?', userId);
-      const rated = new Set(ratedRows.map((r) => r.item_id));
-      const ratedNames = new Set(ratedRows.map((r) => { try { return sameSong(JSON.parse(r.item)); } catch { return ''; } }));
-      const decades = new Map(p.decades.map((d) => [d.name, d.weight]));
-      // Something played, saved, or rated again and again gets its own search: more from that record.
-      const favourite = p.items.find((i) => i.count >= 2 && i.weight > 0.2);
-      const queries = [
-        ...artists.slice(0, 3).map((a) => ({ term: a.label || a.name, take: 5, reason: because(a.via, a.label || a.name) })),
-        ...(favourite ? [{ term: `${leadArtist(favourite.item.artist)} ${favourite.item.album || favourite.item.title}`, take: 4, reason: `Because you keep coming back to ${favourite.item.title}` }] : []),
-        ...p.related.slice(0, 2).map((a) => ({ term: a.name, take: 4, reason: `Because you like ${a.seed}` })),
-        ...genres.slice(0, 2).map((g) => ({ term: g.name, take: 6, family: familyOf(g.name), reason: `More ${g.name.replace(/(^|[\s/-])\S/g, (m) => m.toUpperCase())}` })),
-      ];
-      const usable = (item) => !rated.has(item.id) && !ratedNames.has(sameSong(item)) && !disliked.has(artistKey(item));
-      const results = await Promise.allSettled(queries.map((q) => catalog.search(kind, q.term, (q.family && REGIONS[q.family]) || country)));
-      const lists = [
-        p.twins.filter((t) => t.item.kind === kind && usable(t.item)).slice(0, 6).map((t) => ({ ...t.item, reason: `Loved by ${t.by}, your taste twin` })),
-        ...results.map((r, i) => {
-          if (r.status !== 'fulfilled') return [];
-          const q = queries[i];
-          return r.value.filter((item) => usable(item) && (!q.family || !item.genre || familyOf(genreKey(item.genre)) === q.family))
-            .map((item, n) => ({ item, rank: n - 6 * (decades.get(decadeOf(item.year)) || 0) })).sort((a, b) => a.rank - b.rank)
-            .slice(0, q.take).map(({ item }) => ({ ...item, reason: q.reason }));
-        }),
-      ];
-      const seen = new Set(), items = [];
-      for (let round = 0; items.length < 30 && lists.some((l) => l.length > round); round++) {
-        for (const list of lists) { const item = list[round]; if (item && !seen.has(item.id)) { seen.add(item.id); items.push(item); } }
+    if (inflightPicks.has(key)) return inflightPicks.get(key);
+    const pending = (async () => {
+      const p = await profile(userId);
+      const artists = p.artists.filter((a) => a.weight > 0.1), genres = p.genres.filter((g) => g.weight > 0.1);
+      let value = { items: [], personalized: false, basis: [] };
+      if (artists.length || genres.length || p.twins.length) {
+        const disliked = new Set(p.artists.filter((a) => a.weight < 0).map((a) => a.name));
+        // Catalogs list the same song under several IDs (remasters, deluxe editions), so rated songs also match by title and artist.
+        const ratedRows = await db.all('SELECT item_id, item FROM ratings WHERE user_id=?', userId);
+        const rated = new Set(ratedRows.map((r) => r.item_id));
+        const ratedNames = new Set(ratedRows.map((r) => { try { return sameSong(JSON.parse(r.item)); } catch { return ''; } }));
+        const decades = new Map(p.decades.map((d) => [d.name, d.weight]));
+        // Something played, saved, or rated again and again gets its own search: more from that record.
+        const favourite = p.items.find((i) => i.count >= 2 && i.weight > 0.2);
+        const queries = [
+          ...artists.slice(0, 3).map((a) => ({ term: a.label || a.name, take: 5, reason: because(a.via, a.label || a.name) })),
+          ...(favourite ? [{ term: `${leadArtist(favourite.item.artist)} ${favourite.item.album || favourite.item.title}`, take: 4, reason: `Because you keep coming back to ${favourite.item.title}` }] : []),
+          ...p.related.slice(0, 2).map((a) => ({ term: a.name, take: 4, reason: `Because you like ${a.seed}` })),
+          ...genres.slice(0, 2).map((g) => ({ term: g.name, take: 6, family: familyOf(g.name), reason: `More ${g.name.replace(/(^|[\s/-])\S/g, (m) => m.toUpperCase())}` })),
+        ];
+        const usable = (item) => !rated.has(item.id) && !ratedNames.has(sameSong(item)) && !disliked.has(artistKey(item));
+        const results = await Promise.allSettled(queries.map((q) => catalog.search(kind, q.term, (q.family && REGIONS[q.family]) || country)));
+        const lists = [
+          p.twins.filter((t) => t.item.kind === kind && usable(t.item)).slice(0, 6).map((t) => ({ ...t.item, reason: `Loved by ${t.by}, your taste twin` })),
+          ...results.map((r, i) => {
+            if (r.status !== 'fulfilled') return [];
+            const q = queries[i];
+            return r.value.filter((item) => usable(item) && (!q.family || !item.genre || familyOf(genreKey(item.genre)) === q.family))
+              .map((item, n) => ({ item, rank: n - 6 * (decades.get(decadeOf(item.year)) || 0) })).sort((a, b) => a.rank - b.rank)
+              .slice(0, q.take).map(({ item }) => ({ ...item, reason: q.reason }));
+          }),
+        ];
+        const seen = new Set(), items = [];
+        for (let round = 0; items.length < 30 && lists.some((l) => l.length > round); round++) {
+          for (const list of lists) { const item = list[round]; if (item && !seen.has(item.id)) { seen.add(item.id); items.push(item); } }
+        }
+        if (items.length) value = { items: items.slice(0, 30), personalized: true, basis: [...genres.slice(0, 2).map((e) => e.name), ...artists.slice(0, 2).map((e) => e.label || e.name)] };
       }
-      if (items.length) value = { items: items.slice(0, 30), personalized: true, basis: [...genres.slice(0, 2).map((e) => e.name), ...artists.slice(0, 2).map((e) => e.label || e.name)] };
-    }
-    remember(picks, key, { value, until: Date.now() + ttl }, 2000);
-    return value;
+      remember(picks, key, { value, until: Date.now() + ttl }, 2000);
+      return value;
+    })().finally(() => { if (inflightPicks.get(key) === pending) inflightPicks.delete(key); });
+    inflightPicks.set(key, pending);
+    return pending;
   }
 
   return { profile, invalidate, recommendations };

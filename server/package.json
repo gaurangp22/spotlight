@@ -11,6 +11,9 @@
     "demo:seed": "node --env-file-if-exists=.env demo-seed.mjs",
     "demo:clear": "node --env-file-if-exists=.env demo-seed.mjs --clear",
     "start:demo": "node --env-file-if-exists=.env demo-server.mjs",
+    "release:prepare": "node prepare-release.mjs",
+    "release:check": "node --env-file=data/release/production.env preflight.mjs",
+    "release:start": "npm run release:check && node --env-file=data/release/production.env index.mjs",
     "preflight": "node --env-file-if-exists=.env preflight.mjs",
     "admin": "node --env-file-if-exists=.env admin.mjs"
   },

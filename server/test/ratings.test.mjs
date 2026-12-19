@@ -118,17 +118,19 @@ test('pods: open pods take contributions with credit; closed pods and strangers 
   assert.equal((await request('/items/album-1')).data.pods[0].id, id);
 });
 
-test('catalog search proxies keyless sources and hides movies until TMDB is configured', async (t) => {
+test('catalog search proxies keyless sources including films and games', async (t) => {
   const calls = [];
   const fetcher = async (url) => {
     calls.push(String(url));
     if (String(url).startsWith('https://api.deezer.com')) return new Response(JSON.stringify({ data: [{ id: 525046, name: 'Kendrick Lamar', nb_fan: 12000000, picture_xl: 'https://cdn.example/k.jpg', link: 'https://www.deezer.com/artist/525046' }] }));
+    if (String(url).startsWith('https://itunes.apple.com/search?')) return Response.json({ results: [{ kind: 'feature-movie', trackId: 42, trackName: 'Dune' }, { kind: 'song', trackId: 3, trackName: 'Dune' }] });
+    if (String(url).startsWith('https://store.steampowered.com/')) return Response.json({ items: [{ type: 'app', name: 'Hades', id: 44 }] });
     if (String(url).startsWith('https://api.tvmaze.com')) return new Response(JSON.stringify([{ show: { id: 169, name: 'Breaking Bad', premiered: '2008-01-20', network: { name: 'AMC' }, image: { original: 'http://insecure.example/x.jpg' }, url: 'https://www.tvmaze.com/shows/169' } }]));
     return new Response('{}', { status: 500 });
   };
   const { request } = await fixture(t, fetcher);
   const config = (await request('/config')).data;
-  assert.equal(config.catalog.movie, false);
+  assert.equal(config.catalog.movie, true);
   const artists = (await request('/catalog?kind=artist&q=kendrick')).data.items;
   assert.equal(artists[0].id, 'artist-dz525046');
   assert.equal(artists[0].artist, '12M fans');
@@ -137,7 +139,8 @@ test('catalog search proxies keyless sources and hides movies until TMDB is conf
   assert.equal(shows[0].artwork, undefined, 'non-HTTPS artwork is dropped');
   await request('/catalog?kind=artist&q=KENDRICK');
   assert.equal(calls.filter((u) => u.includes('deezer')).length, 1, 'repeat searches are cached');
-  assert.equal((await request('/catalog?kind=movie&q=dune')).status, 503);
+  assert.equal((await request('/catalog?kind=movie&q=dune')).data.items[0].id, 'movie-apple42');
+  assert.equal((await request('/catalog?kind=game&q=hades')).data.items[0].id, 'game-steam44');
   assert.equal((await request('/catalog?kind=vinyl&q=dune')).status, 400);
   assert.equal((await request('/catalog?kind=book&q=x')).status, 400);
 });
