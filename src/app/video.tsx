@@ -1,5 +1,6 @@
 import { CameraType, CameraView, useCameraPermissions, useMicrophonePermissions } from 'expo-camera';
 import { useLocalSearchParams } from 'expo-router';
+import { canSendStory, directStory, openInstagram } from '../lib/story';
 import * as Sharing from 'expo-sharing';
 import { StatusBar } from 'expo-status-bar';
 import React, { useEffect, useRef, useState } from 'react';
@@ -70,7 +71,7 @@ export default function VideoReviewScreen() {
   const photoOutputRef = useRef<string | null>(null);
 
   // The recording is 9:16, so the stage is too: what's on screen is exactly what gets saved.
-  const stageWidth = Math.max(120, Math.floor(Math.min(screen.width, (screen.height - insets.top - insets.bottom - 132) * 9 / 16)));
+  const stageWidth = Math.max(120, Math.floor(Math.min(screen.width, (screen.height - insets.top - insets.bottom - (canSendStory ? 182 : 144)) * 9 / 16)));
   const stageHeight = Math.round(stageWidth * 16 / 9);
   const captureWidth = viewShotPixels(1080), captureHeight = viewShotPixels(1920);
 
@@ -180,8 +181,9 @@ export default function VideoReviewScreen() {
     haptic.success();
     setNotice(clip?.kind === 'photo' ? 'Saved to your photos.' : 'Saved to your photos. In Instagram, tap Add audio to put music on it.');
   });
-  const share = () => run(async () => {
+  const share = (instagram = false) => run(async () => {
     const file = await produce();
+    if (instagram && await openInstagram(file, clip?.kind === 'photo' ? 'image/jpeg' : 'video/mp4')) return;
     if (!await Sharing.isAvailableAsync()) throw new Error('Sharing is unavailable on this device.');
     await Sharing.shareAsync(file, clip?.kind === 'photo'
       ? { mimeType: 'image/jpeg', UTI: 'public.jpeg', dialogTitle: 'Post your review' }
@@ -190,14 +192,15 @@ export default function VideoReviewScreen() {
 
   if (stage === 'setup') return <Screen back title={original ? 'React on video' : 'Video review'}
     footer={<View style={{ gap: space.sm }}>
-      {!item && <T v="footnote" tone="secondary" center>Choose what you’re reviewing to start recording.</T>}
+      {!item ? <Button label="Choose a pick" icon="search" onPress={() => setPicking(true)} /> : <>
       <Button label="Open camera" icon="videocam" disabled={!item} loading={busy} onPress={() => void openCamera()} />
       <Button label="Use a photo or video you have" icon="images-outline" variant="secondary" disabled={!item || busy} onPress={() => void fromGallery()} />
+      </>}
     </View>}>
     <T v="title1" style={{ marginTop: space.sm }}>{original ? `React to ${original.author}` : 'Film your take'}</T>
     <T v="subhead" tone="secondary" style={{ marginTop: space.xs }}>{original
       ? `${original.handle}’s review sits on a card in the video while you react to it. Add the score you’d give it, then post it anywhere.`
-      : 'Flip the camera and record your reaction. Your score and your take sit on a card in the video — post it anywhere.'}</T>
+      : 'Record a clip or choose one from your gallery. Place your score and caption before sharing.'}</T>
 
     <SectionHeader title={original ? 'Their review' : 'Reviewing'} />
     {item ? <Card style={{ flexDirection: 'row', alignItems: 'center', gap: space.md }}>
@@ -304,9 +307,9 @@ export default function VideoReviewScreen() {
         <View style={{ flexDirection: 'row', gap: space.sm }}>
           <Button label="Retake" icon="refresh" variant="secondary" size="md" style={{ flex: 1 }} disabled={busy} onPress={() => { clearOutput(); setReady(false); setStage('camera'); }} />
           <Button label="Save" icon="download-outline" size="md" style={{ flex: 1 }} disabled={busy} onPress={() => void save()} />
-          <Button label="Share" icon="logo-instagram" variant="inverse" size="md" style={{ flex: 1 }} disabled={busy} onPress={() => void share()} />
+          <Button label="Share" icon="share-outline" variant="inverse" size="md" style={{ flex: 1 }} disabled={busy} onPress={() => void share()} />
         </View>
-        <Text style={styles.hint}>Add music in Instagram with Add audio.</Text>
+        {canSendStory && <Button label={directStory ? 'Share to Stories' : 'Share to Instagram'} size="md" icon="logo-instagram" variant="inverse" disabled={busy} onPress={() => void share(true)} />}
       </View>}
     </View>
   </View>;

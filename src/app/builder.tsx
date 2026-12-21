@@ -23,7 +23,7 @@ export default function BuilderScreen() {
   const origin = allRankings.find((ranking) => ranking.id === draft.originId);
   const battle = mode === 'battle';
   const five = mode === 'five';
-  const missing = five && draft.items.length !== 5 ? 'Choose five picks to make a challenge.' :
+  const missing = five && draft.items.length !== 5 ? 'Choose five picks to start.' :
     five && draft.visibility !== 'public' ? 'Challenges need a public ranking.' : !draft.title.trim() ? 'Give your ranking a title to publish.' : draft.items.length < 2 ? 'Add at least two picks to publish.' : '';
 
   const onPublish = async () => {
@@ -38,8 +38,8 @@ export default function BuilderScreen() {
   return <Screen back title={title}
     right={<T v="caption" tone="tertiary">{draft.items.length || draft.title ? 'Saved' : ''}</T>}
     footer={<View style={{ gap: space.sm }}>
-      {!!user && !!missing && <T v="footnote" tone="secondary" center>{missing}</T>}
-      {user ? battle && draft.items.length >= 2 && !draft.editingId
+      {!!user && !!missing && (!five || draft.items.length >= 5) && <T v="footnote" tone="secondary" center>{missing}</T>}
+      {five && draft.items.length < 5 ? <Button label={draft.items.length ? 'Add ' + (5 - draft.items.length) + ' more' : 'Add picks'} icon="add" onPress={() => setPicking(true)} /> : user ? battle && draft.items.length >= 2 && !draft.editingId
         ? <Button label="Start the battle" icon="flash" onPress={() => router.push('/battle')} />
         : <Button label={draft.editingId ? 'Save changes' : five ? 'Publish top 5' : 'Publish'} iconRight="arrow-up" loading={busy} disabled={!!missing} onPress={() => void run(onPublish)} />
         : <Button label="Join to publish" onPress={() => router.push({ pathname: '/auth', params: { builder: five ? 'five' : 'ranking' } })} />}
@@ -47,7 +47,7 @@ export default function BuilderScreen() {
 
     {five && <Card style={{ gap: 6, marginTop: space.sm }}>
       <T v="headline">Can friends guess your order?</T>
-      <T v="subhead" tone="secondary">Rank five picks, best first. Your list will be public. Share the challenge after publishing.</T>
+      <T v="subhead" tone="secondary">Rank five picks, best first. Friends can guess your order on this public list.</T>
       <View style={{ flexDirection: 'row', gap: 5 }}>{[0,1,2,3,4].map(i => <View key={i} style={{ flex: 1, height: 5, borderRadius: 4, backgroundColor: draft.items[i] ? c.accentFill : c.fillStrong }} />)}</View>
     </Card>}
     {origin && <View style={s.remix}><Ionicons name="git-branch-outline" size={15} color={c.accent} /><T v="footnote" weight="semibold" tone="accent">Your version of {origin.author}’s ranking</T></View>}
@@ -57,13 +57,13 @@ export default function BuilderScreen() {
     </Card>}
 
     <TextInput accessibilityLabel="Ranking title" value={draft.title} onChangeText={(value) => setDraft((current) => ({ ...current, title: value }))}
-      placeholder="Name your ranking" placeholderTextColor={c.tertiary} selectionColor={c.accent} multiline maxLength={100} maxFontSizeMultiplier={1.4}
+      numberOfLines={1} placeholder="Name your ranking" placeholderTextColor={c.tertiary} selectionColor={c.accent} multiline maxLength={100} maxFontSizeMultiplier={1.4}
       style={[type.title1, s.titleInput, { color: c.text }, noOutline]} />
     <TextInput accessibilityLabel="Ranking description" value={draft.subtitle} onChangeText={(value) => setDraft((current) => ({ ...current, subtitle: value }))}
       placeholder="Add some context (optional)" placeholderTextColor={c.tertiary} selectionColor={c.accent} maxLength={140} maxFontSizeMultiplier={1.4}
       style={[type.body, s.subtitleInput, { color: c.secondary }, noOutline]} />
 
-    <SectionHeader title={battle ? 'Contenders' : 'Your order'} action={draft.items.length ? { label: 'Add', onPress: () => setPicking(true) } : undefined} />
+    <SectionHeader title={battle ? 'Contenders' : 'Your order'} detail={five ? draft.items.length + ' / 5' : undefined} action={draft.items.length ? { label: 'Add', onPress: () => setPicking(true) } : undefined} />
     {draft.items.length ? <Card padded={false} style={{ overflow: 'hidden' }}>
       {draft.items.map((item, index) => <Animated.View key={item.id} layout={LinearTransition.springify().damping(18)} entering={FadeIn} exiting={FadeOut.duration(150)}
         style={[s.row, index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.hairline }]}>
@@ -76,8 +76,8 @@ export default function BuilderScreen() {
           <IconButton icon="close" label={`Remove ${item.title}`} filled={false} size={30} tone="tertiary" onPress={() => removeMusic(item.id)} />
         </View>
       </Animated.View>)}
-    </Card> : <Card><EmptyState icon="musical-notes" title="Every list starts somewhere" text="Mix music, games, books and more, then put them in your order."
-      action={<Button label="Add picks" icon="add" inline onPress={() => setPicking(true)} />} /></Card>}
+    </Card> : <Card><EmptyState icon="musical-notes" title={five ? "What makes your top five?" : "Start your ranking"} text={five ? "Pick songs, albums or anything you love. You can reorder them later." : "Choose your picks, then put them in order."}
+      action={!five && <Button label="Add picks" icon="add" inline onPress={() => setPicking(true)} />} /></Card>}
     {draft.items.length > 0 && <T v="footnote" tone="secondary" style={{ marginTop: space.sm, marginLeft: 4 }}>{draft.items.length} of {five ? 5 : 100} picks</T>}
 
     {!five && config?.spotifyCatalog && <SpotifyLinkImport label="Add to ranking" style={{ marginTop: space.xl }} onImport={(result) => {

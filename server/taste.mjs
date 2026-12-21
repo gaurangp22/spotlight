@@ -15,7 +15,7 @@ export const leadArtist = (name) => String(name || '').split(CREDIT_SPLIT)[0].tr
 const artistName = (item) => leadArtist(item.kind === 'artist' ? item.title : item.artist).slice(0, 150);
 const artistKey = (item) => artistName(item).toLowerCase();
 /** Title and lead artist without versions ("(2015 Remaster)", "- Live"), to spot one song under several IDs. */
-const sameSong = (item) => `${String(item.title || '').toLowerCase().replace(/\s*[([].*?[)\]]|\s+-\s+.*$/g, '').replace(/[^a-z0-9]+/g, ' ').trim()}|${artistKey(item)}`;
+const sameSong = (item) => `${String(item.title || '').toLowerCase().replace(/\s*[([].*?[)\]]|\s+-\s+.*$/g, '').replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ').trim()}|${artistKey(item)}`;
 export const genreKey = (genre) => (typeof genre === 'string' ? genre.trim().toLowerCase().slice(0, 60) : '');
 export const decadeOf = (year) => (/^\d{4}$/.test(String(year ?? '')) ? `${Math.floor(Number(year) / 10) * 10}s` : '');
 
@@ -90,11 +90,14 @@ export function buildProfile(signals, now = Date.now()) {
     const tags = g ? [[g, w]] : known.map(([name, n]) => [name, (0.5 * w * n) / total]);
     for (const [name, value] of tags) { add(genres, name, value); add(families, familyOf(name), value); }
   }
+  // Retain explicit negative signals even after the top positive affinities fill the feed budget.
+  const excludedArtists = [...artists].filter(([, entry]) => entry.w < 0).map(([name]) => name);
+  const excludedItems = [...items].filter(([, entry]) => entry.w < 0).map(([id]) => id);
   const familyList = ranked(families, 8);
   return {
     items: ranked(items, 40), artists: ranked(artists, 40), genres: ranked(genres, 20), families: familyList, decades: ranked(decades, 6),
     regions: familyList.filter((f) => f.weight > 0.25 && REGIONS[f.name]).map((f) => REGIONS[f.name]),
-    deezerIds, signals: signals.length,
+    deezerIds, excludedArtists, excludedItems, signals: signals.length,
   };
 }
 
@@ -168,20 +171,27 @@ export function tasteService({ db, catalog, fetcher = fetch, match, visibleSQL, 
 
   /** Deezer's related artists for one name, cached for a day. Failures cache briefly as empty. */
   async function relatedTo(name, deezerId) {
-    const hit = related.get(name);
-    if (hit && hit.until > Date.now()) return hit.names;
-    if (inflightRelated.has(name)) return inflightRelated.get(name);
+    const key = deezerId ? "id:" + deezerId : "name:" + name;
+    const hit = related.get(key);
+    if (hit && hit.until > Date.now()) return hit.artists;
+    if (inflightRelated.has(key)) return inflightRelated.get(key);
     const get = async (url) => { const r = await fetcher(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(2500) }); if (!r.ok) throw new Error('related'); return r.json(); };
     const pending = (async () => {
-      let names = [];
+      let artists = [];
       try {
         const id = deezerId || (await get(`https://api.deezer.com/search/artist?${new URLSearchParams({ q: name, limit: '1' })}`)).data?.[0]?.id;
-        if (id && /^\d+$/.test(String(id))) names = ((await get(`https://api.deezer.com/artist/${id}/related?limit=12`)).data || []).map((a) => String(a?.name || '').toLowerCase().slice(0, 150)).filter(Boolean);
-        remember(related, name, { names, until: Date.now() + DAY }, 1000);
-      } catch { remember(related, name, { names, until: Date.now() + 10 * 60000 }, 1000); }
-      return names;
-    })().finally(() => inflightRelated.delete(name));
-    inflightRelated.set(name, pending);
+        if (id && /^\d+$/.test(String(id))) artists = ((await get(`https://api.deezer.com/artist/${id}/related?limit=12`)).data || [])
+          .filter(a => a?.name && /^\d+$/.test(String(a.id)))
+          .map(a => ({
+            id: 'artist-dz' + a.id, kind: 'artist', title: String(a.name).slice(0, 150), artist: 'Artist',
+            externalUrl: 'https://www.deezer.com/artist/' + a.id,
+            ...(/^https:\/\/[^/]+\.dzcdn\.net\//.test(a.picture_big) ? { artwork: a.picture_big } : {}),
+          }));
+        remember(related, key, { artists, until: Date.now() + DAY }, 1000);
+      } catch { remember(related, key, { artists, until: Date.now() + 10 * 60000 }, 1000); }
+      return artists;
+    })().finally(() => inflightRelated.delete(key));
+    inflightRelated.set(key, pending);
     return pending;
   }
 
@@ -218,12 +228,13 @@ export function tasteService({ db, catalog, fetcher = fetch, match, visibleSQL, 
     const follows = (await db.all('SELECT followed_id FROM follows WHERE follower_id=? ORDER BY followed_id LIMIT 50', userId)).map((r) => r.followed_id);
     // Liking Metallica should also lift Megadeth and Slayer: expand the five strongest artists.
     const seeds = profile.artists.filter((a) => a.weight > 0.15).slice(0, 5);
-    const known = new Set(profile.artists.map((a) => a.name)), found = new Map();
+    const known = new Set([...profile.excludedArtists, ...profile.artists.map((a) => a.name)]), found = new Map();
     const [lists, twins] = await Promise.all([
       Promise.race([Promise.all(seeds.map((a) => relatedTo(a.name, profile.deezerIds[a.name]))), new Promise((r) => setTimeout(() => r([]), 3000).unref?.())]),
       twinsOf(userId),
     ]);
-    lists.forEach((names, s) => names.forEach((name, i) => {
+    lists.forEach((names, s) => names.forEach((artist, i) => {
+      const name = artist.title.toLowerCase();
       const weight = Math.round(seeds[s].weight * 0.6 * (1 - i / 15) * 1000) / 1000;
       if (!known.has(name) && weight > (found.get(name)?.weight || 0)) found.set(name, { name, weight, seed: seeds[s].label });
     }));
@@ -260,7 +271,7 @@ export function tasteService({ db, catalog, fetcher = fetch, match, visibleSQL, 
       const artists = p.artists.filter((a) => a.weight > 0.1), genres = p.genres.filter((g) => g.weight > 0.1);
       let value = { items: [], personalized: false, basis: [] };
       if (artists.length || genres.length || p.twins.length) {
-        const disliked = new Set(p.artists.filter((a) => a.weight < 0).map((a) => a.name));
+        const disliked = new Set(p.excludedArtists), skipped = new Set(p.excludedItems);
         // Catalogs list the same song under several IDs (remasters, deluxe editions), so rated songs also match by title and artist.
         const ratedRows = await db.all('SELECT item_id, item FROM ratings WHERE user_id=?', userId);
         const rated = new Set(ratedRows.map((r) => r.item_id));
@@ -269,35 +280,35 @@ export function tasteService({ db, catalog, fetcher = fetch, match, visibleSQL, 
         // Something played, saved, or rated again and again gets its own search: more from that record.
         const favourite = p.items.find((i) => i.count >= 2 && i.weight > 0.2);
         const queries = [
-          ...artists.slice(0, 3).map((a) => ({ term: a.label || a.name, take: 5, reason: because(a.via, a.label || a.name) })),
+          ...artists.slice(0, 3).map((a) => ({ term: a.label || a.name, artist: a.name, take: 5, reason: because(a.via, a.label || a.name) })),
           ...(favourite ? [{ term: `${leadArtist(favourite.item.artist)} ${favourite.item.album || favourite.item.title}`, take: 4, reason: `Because you keep coming back to ${favourite.item.title}` }] : []),
-          ...p.related.slice(0, 2).map((a) => ({ term: a.name, take: 4, reason: `Because you like ${a.seed}` })),
+          ...p.related.slice(0, 2).map((a) => ({ term: a.name, artist: a.name, take: 4, reason: `Because you like ${a.seed}` })),
           ...genres.slice(0, 2).map((g) => ({ term: g.name, take: 6, family: familyOf(g.name), reason: `More ${g.name.replace(/(^|[\s/-])\S/g, (m) => m.toUpperCase())}` })),
         ];
-        const usable = (item) => !rated.has(item.id) && !ratedNames.has(sameSong(item)) && !disliked.has(artistKey(item));
+        const usable = (item) => !skipped.has(item.id) && !rated.has(item.id) && !ratedNames.has(sameSong(item)) && !disliked.has(artistKey(item));
         const results = await Promise.allSettled(queries.map((q) => catalog.search(kind, q.term, (q.family && REGIONS[q.family]) || country)));
         const lists = [
           p.twins.filter((t) => t.item.kind === kind && usable(t.item)).slice(0, 6).map((t) => ({ ...t.item, reason: `Loved by ${t.by}, your taste twin` })),
           ...results.map((r, i) => {
             if (r.status !== 'fulfilled') return [];
             const q = queries[i];
-            return r.value.filter((item) => usable(item) && (!q.family || !item.genre || familyOf(genreKey(item.genre)) === q.family))
+            return r.value.filter((item) => usable(item) && (!q.artist || artistKey(item) === q.artist) && (!q.family || !item.genre || familyOf(genreKey(item.genre)) === q.family))
               .map((item, n) => ({ item, rank: n - 6 * (decades.get(decadeOf(item.year)) || 0) })).sort((a, b) => a.rank - b.rank)
               .slice(0, q.take).map(({ item }) => ({ ...item, reason: q.reason }));
           }),
         ];
-        const seen = new Set(), items = [];
+        const seen = new Set(), titles = new Set(), items = [];
         for (let round = 0; items.length < 30 && lists.some((l) => l.length > round); round++) {
-          for (const list of lists) { const item = list[round]; if (item && !seen.has(item.id)) { seen.add(item.id); items.push(item); } }
+          for (const list of lists) { const item = list[round]; if (item && !seen.has(item.id) && !titles.has(sameSong(item))) { seen.add(item.id); titles.add(sameSong(item)); items.push(item); } }
         }
         if (items.length) value = { items: items.slice(0, 30), personalized: true, basis: [...genres.slice(0, 2).map((e) => e.name), ...artists.slice(0, 2).map((e) => e.label || e.name)] };
       }
-      remember(picks, key, { value, until: Date.now() + ttl }, 2000);
+      if (inflightPicks.get(key) === pending) remember(picks, key, { value, until: Date.now() + ttl }, 2000);
       return value;
     })().finally(() => { if (inflightPicks.get(key) === pending) inflightPicks.delete(key); });
     inflightPicks.set(key, pending);
     return pending;
   }
 
-  return { profile, invalidate, recommendations };
+  return { profile, invalidate, recommendations, relatedTo };
 }

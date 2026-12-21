@@ -211,6 +211,14 @@ export function expansionRoutes({ db, key, profile, validateItem, getPost, postJ
       const formatted = await postsJSON(ordered, viewer);
       return done({ posts: formatted.map((post, i) => ({ ...post, reason: ordered[i].reason, feedback: ordered[i].feedback })), nextCursor: more ? seal({ scope, time, items, artists, genres, decades, follows, score: last.rank_score, date: last.created_at, id: last.id }) : null, personalized: !!(user && mode === 'you' && ([items, artists, genres].some((m) => Object.keys(m).length) || follows.length)) });
     }
+    if (path === '/api/recommendations/artists' && method === 'GET') {
+      if (!user) return done({ items: [] });
+      rate('related-artists:' + viewer, 40, 60000);
+      const name = (url.searchParams.get('name') || '').trim().toLowerCase();
+      if (!name || name.length > 150) return done({ items: [] });
+      const id = /^artist-dz(\d{1,16})$/.exec(url.searchParams.get('id') || '')?.[1];
+      return done({ items: await taste.relatedTo(name, id) });
+    }
     if (path === '/api/recommendations' && method === 'GET') {
       const kind = url.searchParams.get('kind') === 'album' ? 'album' : 'song', country = (url.searchParams.get('country') || 'US').toUpperCase();
       // Signed-out and brand-new listeners get personalized: false, and the app shows its stock starter list.

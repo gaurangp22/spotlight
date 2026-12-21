@@ -1,8 +1,11 @@
+import type { MusicItem } from '../lib/types';
 import { useCallback, useEffect, useState } from 'react';
 import { api, errorMessage } from '../lib/api';
 import { useSession } from '../store/AppContext';
 import { clearPagesCache } from './pages';
 
+// In-memory only. Never persist a private draft in shared device storage.
+export const chatDrafts = new Map<string, { text: string; item: MusicItem | null }>();
 const MAX_REMOTE_CACHE = 50;
 
 // Bounded LRU cache of last responses per viewer and path, shown immediately on revisit while refreshing.
@@ -33,6 +36,7 @@ export function remoteCacheSize() {
 /** Clears both `useRemote` and `usePages` module-level caches (e.g. on logout or account switch). */
 export function clearRemoteCaches() {
   cache.clear();
+  chatDrafts.clear();
   clearPagesCache();
 }
 

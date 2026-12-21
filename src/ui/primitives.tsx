@@ -255,7 +255,7 @@ export function EmptyState({ icon, title, text, action }: { icon: IconName; titl
     <View style={{ backgroundColor: c.accentSoft, borderRadius: 32, padding: 15, marginBottom: space.sm }}><Ionicons name={icon} size={32} color={c.accent} /></View>
     <T v="title3" center>{title}</T>
     <T v="subhead" tone="secondary" center style={{ maxWidth: 320 }}>{text}</T>
-    {action && <View style={{ marginTop: space.md, alignSelf: 'stretch', alignItems: 'center' }}>{action}</View>}
+    {action && <View style={{ marginTop: space.md, maxWidth: '100%', alignItems: 'center' }}>{action}</View>}
   </View>;
 }
 

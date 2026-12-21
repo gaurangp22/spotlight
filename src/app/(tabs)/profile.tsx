@@ -181,6 +181,8 @@ export default function ProfileScreen() {
     onRefresh={onRefresh} refreshing={refreshing}
     initialNumToRender={8} maxToRenderPerBatch={8} windowSize={7} removeClippedSubviews={Platform.OS === 'android'}
     ListHeaderComponent={header} ListEmptyComponent={empty}
-    left={<IconButton icon="notifications-outline" label="Activity" badge={unread > 0} onPress={() => router.push('/notifications')} />}
-    right={<IconButton icon="settings-outline" label="Settings" onPress={() => router.push('/settings')} />} />;
+    right={<>
+      <IconButton size={38} icon="notifications-outline" label="Activity" badge={unread > 0} onPress={() => router.push('/notifications')} />
+      <IconButton size={38} icon="settings-outline" label="Settings" onPress={() => router.push('/settings')} />
+    </>} />;
 }

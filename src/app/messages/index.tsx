@@ -7,18 +7,18 @@ import { Conversation, Profile } from '../../lib/types';
 import { useAppActions, useSession } from '../../store/AppContext';
 import { ListScreen, Screen } from '../../ui/components';
 import { haptic } from '../../ui/haptics';
-import { useRemote } from '../../ui/remote';
+import { chatDrafts, useRemote } from '../../ui/remote';
 import { Avatar, BotBadge, Button, Card, EmptyState, IconButton, Ionicons, SearchField, Segmented, Sheet, T, Tap, TextField } from '../../ui/primitives';
 import { curve, gutter, radius, space, useTheme } from '../../ui/theme';
 
 const keyExtractor = (chat: Conversation) => chat.id;
 
 /** One conversation: who, the latest line, when, and an unread count. */
-const ConversationRow = React.memo(function ConversationRow({ chat, me, onPress, first, last }: { chat: Conversation; me: string; onPress: (id: string) => void; first: boolean; last: boolean }) {
+const ConversationRow = React.memo(function ConversationRow({ chat, draft, me, onPress, first, last }: { chat: Conversation; draft?: string; me: string; onPress: (id: string) => void; first: boolean; last: boolean }) {
   const { c } = useTheme();
   const other = chat.kind === 'direct' ? chat.members.find((p) => p.id !== me) : undefined;
   const unread = chat.unread > 0;
-  const preview = chat.lastMessage ? `${chat.kind === 'group' ? `${chat.lastMessage.sender.split(' ')[0]}: ` : ''}${chat.lastMessage.text || 'Shared a song'}` : chat.kind === 'group' ? `${chat.members.length} members` : 'Say hi';
+  const preview = draft ? 'Draft · ' + draft : chat.lastMessage ? `${chat.kind === 'group' ? `${chat.lastMessage.sender.split(' ')[0]}: ` : ''}${chat.lastMessage.text || 'Shared a song'}` : chat.kind === 'group' ? `${chat.members.length} members` : 'Say hi';
   return <View style={[
     { backgroundColor: c.surface, borderLeftWidth: StyleSheet.hairlineWidth, borderRightWidth: StyleSheet.hairlineWidth, borderColor: c.border, overflow: 'hidden' },
     first && { borderTopWidth: StyleSheet.hairlineWidth, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, ...curve },
@@ -33,7 +33,7 @@ const ConversationRow = React.memo(function ConversationRow({ chat, me, onPress,
           {!!chat.lastMessage && <T v="footnote" tone={unread ? 'accent' : 'secondary'}>{displayDate(chat.lastMessage.createdAt)}</T>}
         </View>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm }}>
-          <T v="subhead" tone={unread ? 'primary' : 'secondary'} weight={unread ? 'semibold' : undefined} numberOfLines={2} style={{ flex: 1 }}>{preview}</T>
+          <T v="subhead" tone={draft ? 'accent' : unread ? 'primary' : 'secondary'} weight={unread ? 'semibold' : undefined} numberOfLines={2} style={{ flex: 1 }}>{preview}</T>
           {unread && <View style={{ minWidth: 20, height: 20, borderRadius: 10, paddingHorizontal: 6, backgroundColor: c.accentFill, alignItems: 'center', justifyContent: 'center' }}>
             <T v="caption" weight="bold" style={{ color: c.onAccent }}>{chat.unread > 99 ? '99+' : chat.unread}</T>
           </View>}
@@ -102,14 +102,17 @@ function Inbox({ tab = false }: { tab?: boolean }) {
   const [extra, setExtra] = useState<Conversation[]>([]), [offset, setOffset] = useState<number | null | undefined>(undefined);
   const [pullRefreshing, setPullRefreshing] = useState(false);
   const reloadInbox = inbox.reload;
+  const [drafts, setDrafts] = useState(() => new Map(chatDrafts));
   if (pullRefreshing && !inbox.loading) setPullRefreshing(false);
 
   useFocusEffect(useCallback(() => {
     reloadInbox();
+    setDrafts(new Map(chatDrafts));
     const timer = setInterval(() => { if (AppState.currentState === 'active') reloadInbox(); }, 15000);
     return () => clearInterval(timer);
   }, [reloadInbox]));
 
+  const [scope, setScope] = useState<'all' | 'unread' | 'group'>('all');
   const [filter, setFilter] = useState('');
   const [creating, setCreating] = useState(false);
   const [shareKey] = useState(() => `${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -149,21 +152,26 @@ function Inbox({ tab = false }: { tab?: boolean }) {
 
   const term = filter.toLowerCase().trim();
   const visible = useMemo(() => {
-    if (!term) return chats;
-    return chats.filter(chat => [chat.name, ...chat.members.flatMap(person => [person.name, person.handle])].some(value => value.toLowerCase().includes(term)));
-  }, [chats, term]);
+    return chats.filter(chat => (scope === 'all' || (scope === 'unread' ? chat.unread > 0 : chat.kind === 'group')) &&
+      (!term || [chat.name, chat.lastMessage?.text || '', ...chat.members.flatMap(person => [person.name, person.handle])].some(value => value.toLowerCase().includes(term))));
+  }, [chats, term, scope]);
 
   const next = offset === undefined ? inbox.data?.nextOffset : offset;
 
   const renderItem = useCallback(({ item: chat, index }: { item: Conversation; index: number }) => (
-    <ConversationRow chat={chat} me={user?.id || ''} first={index === 0} last={index === visible.length - 1} onPress={handleOpen} />
-  ), [handleOpen, user?.id, visible.length]);
+    <ConversationRow chat={chat} draft={drafts.get(user?.id + ':' + chat.id)?.text.trim() || drafts.get(user?.id + ':' + chat.id)?.item?.title} me={user?.id || ''} first={index === 0} last={index === visible.length - 1} onPress={handleOpen} />
+  ), [handleOpen, user?.id, visible.length, drafts]);
 
   const header = useMemo(() => <View>
     {!!postId && <Card style={{ marginBottom: space.lg, flexDirection: 'row', gap: space.md, alignItems: 'center' }}><Ionicons name="paper-plane" size={22} color={c.accent} /><View style={{ flex: 1 }}><T v="headline">Send this post</T><T v="footnote" tone="secondary">Pick a chat, or start a new one.</T></View></Card>}
     {!!inbox.error && <Card style={{ gap: space.md, marginBottom: space.md }}><T>{inbox.error}</T><Button label="Try again" onPress={reloadInbox} /></Card>}
-    {chats.length > 0 && <SearchField value={filter} onChangeText={setFilter} placeholder="Filter chats by name" style={{ marginBottom: space.lg }} />}
-  </View>, [postId, c.accent, inbox.error, reloadInbox, chats.length, filter]);
+    {chats.length > 0 && <View style={{ gap: space.md, marginBottom: space.lg }}>
+      <SearchField value={filter} onChangeText={setFilter} placeholder="Search people or latest messages" />
+      <Segmented value={scope} onChange={setScope} options={[
+        { value: 'all', label: 'All' }, { value: 'unread', label: 'Unread' }, { value: 'group', label: 'Groups' },
+      ]} />
+    </View>}
+  </View>, [postId, c.accent, inbox.error, reloadInbox, chats.length, filter, scope]);
 
   const empty = useMemo(() => {
     if (inbox.loading && !chats.length) return <ActivityIndicator color={c.secondary} style={{ marginTop: space.xl }} />;
@@ -171,10 +179,10 @@ function Inbox({ tab = false }: { tab?: boolean }) {
       return <Card><EmptyState icon="chatbubbles-outline" title="No messages yet" text="Send a song to a friend, or start a group for your listening circle." action={<Button label="New message" icon="create-outline" inline onPress={() => setCreating(true)} />} /></Card>;
     }
     if (chats.length > 0 && !visible.length) {
-      return <Card><EmptyState icon="search" title="No matching chats" text={next != null ? 'Load older conversations below or try another name.' : 'Try another name or username.'} /></Card>;
+      return <Card><EmptyState icon="search" title={term ? 'No matching chats' : scope === 'unread' ? 'All caught up' : 'No groups yet'} action={<Button label="Show all chats" variant="secondary" size="md" onPress={() => { setScope('all'); setFilter(''); }} />} text={!term && next == null ? (scope === 'unread' ? 'You’ve read all your messages.' : 'Start a group from New message.') : next != null ? 'Load older conversations below or try another name.' : 'Try another name or username.'} /></Card>;
     }
     return null;
-  }, [inbox.loading, inbox.error, chats.length, c.secondary, visible.length, next]);
+  }, [inbox.loading, inbox.error, chats.length, c.secondary, visible.length, next, scope, term]);
 
   const footer = useMemo(() => <View>
     {next != null && <Button label="Older conversations" variant="plain" loading={busy} style={{ marginTop: space.md }} onPress={() => void run(async () => { const r = await api<{ conversations: Conversation[]; nextOffset: number | null }>(`/conversations?offset=${next}`); setExtra((list) => [...list, ...r.conversations]); setOffset(r.nextOffset); })} />}

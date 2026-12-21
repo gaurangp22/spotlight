@@ -55,6 +55,25 @@ test('taste profile weighs ratings by score, borrows genres for untagged picks, 
   assert.equal(weights.genres['hip-hop/rap'], undefined);
 });
 
+test('related artists are selectable catalog items and signed-out requests are empty', async t => {
+  const { request, account } = await fixture(t);
+  const path = '/recommendations/artists?name=Metallica&id=artist-dz119';
+  assert.deepEqual((await request(path)).data.items, []);
+  const { token } = await account('metalhead');
+  const { items } = (await request(path, token)).data;
+  assert.deepEqual(items.map(item => item.title), ['Megadeth', 'Slayer']);
+  assert.equal((await request('/me/onboarding', token, 'PUT', { artists: items })).status, 200);
+});
+
+test('explicit dislikes survive a long positive history', () => {
+  const profile = buildProfile([
+    ...Array.from({ length: 55 }, (_, i) => ({ item: pick('song-' + i, 'Artist ' + i), weight: 1 })),
+    { item: pick('skip', 'Never Play'), weight: -1, via: 'feedback' },
+  ]);
+  assert.ok(profile.excludedArtists.includes('never play'));
+  assert.ok(profile.excludedItems.includes('skip'));
+});
+
 test('signals decay with a half-life, so recent taste outweighs old taste', () => {
   const now = Date.now();
   assert.equal(decay(new Date(now).toISOString(), now), 1);

@@ -4,7 +4,33 @@ import * as Sharing from 'expo-sharing';
 import { captureRef, releaseCapture } from 'react-native-view-shot';
 import { saveVideoToLibrary } from './saveVideo';
 
-export const canSendStory = !!process.env.EXPO_PUBLIC_META_APP_ID && Platform.OS !== 'web';
+export const directStory = !!process.env.EXPO_PUBLIC_META_APP_ID && Platform.OS !== 'web';
+export const canSendStory = directStory || Platform.OS === 'android';
+
+// Android can target Instagram’s media chooser without a registered Meta app.
+// The dedicated Story editor requires the Riffs App ID on both platforms.
+export async function openInstagram(uri: string, type: 'image/jpeg' | 'image/png' | 'video/mp4') {
+  if (!canSendStory) return false;
+  try {
+    const { default: share, Social } = await import('react-native-share');
+    const installed = Platform.OS === 'ios'
+      ? await Linking.canOpenURL('instagram-stories://share')
+      : (await share.isPackageInstalled('com.instagram.android')).isInstalled;
+    if (!installed) return false;
+    if (directStory) {
+      await share.shareSingle({
+        social: Social.InstagramStories,
+        appId: process.env.EXPO_PUBLIC_META_APP_ID!,
+        ...(type === 'video/mp4' ? { backgroundVideo: uri } : { backgroundImage: uri }),
+      });
+    } else {
+      await share.shareSingle({ social: Social.Instagram, type, url: uri, title: 'Share to Instagram' });
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** iOS ViewShot multiplies width/height by screen scale; divide on iOS so output stays exact 1080px. */
 const capturePx = (px: number) =>
@@ -54,27 +80,9 @@ export async function exportCard(view: View, height: number, filename: string, a
 
   scheduleRelease(uri);
 
-  if (action === 'instagram' && canSendStory) {
-    try {
-      const { default: share, Social } = await import('react-native-share');
-      const installed = Platform.OS === 'ios'
-        ? await Linking.canOpenURL('instagram-stories://share').catch(() => false)
-        : await share.isPackageInstalled('com.instagram.android').then((r) => !!r?.isInstalled).catch(() => false);
-      if (installed) {
-        await share.shareSingle({
-          social: Social.InstagramStories,
-          backgroundImage: uri,
-          appId: process.env.EXPO_PUBLIC_META_APP_ID!,
-        });
-        return 'Instagram opened. Add your link sticker there.';
-      }
-    } catch {
-      // Fall through to the system share sheet (e.g. Android externalCacheDir FileProvider or OEM intent failure).
-    }
-    await shareWithSystemSheet(uri, filename);
-    return '';
+  if (action === 'instagram' && await openInstagram(uri, 'image/png')) {
+    return directStory ? 'Instagram opened. Add your link sticker there.' : 'Choose Stories in Instagram to add your card.';
   }
-
   await shareWithSystemSheet(uri, filename);
   return '';
 }

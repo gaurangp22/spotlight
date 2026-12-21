@@ -1,6 +1,8 @@
 import type { View } from 'react-native';
 import { toBlob } from 'html-to-image';
 
+export const directStory = false;
+export async function openInstagram() { return false; }
 export const canSendStory = false;
 export async function copySticker(url: string) {
   if (!navigator.clipboard) throw new Error('Select and copy the link below.');

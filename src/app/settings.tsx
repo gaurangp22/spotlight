@@ -20,8 +20,8 @@ const supportEmail = legal.contact || process.env.EXPO_PUBLIC_SUPPORT_EMAIL;
 /** Early access: bring friends in and tell the founders what's working. */
 function BetaGroup() {
   const joined = useInvitedCount();
-  return <ListGroup header="Riffs beta" footer="Feedback goes straight to the people building Riffs.">
-    <ListRow icon="share-social" iconColor="#34C759" title="Invite friends" subtitle={joined ? `${joined} joined with your link` : 'They’ll follow you when they join'} onPress={() => router.push('/friends')} />
+  return <ListGroup header="Community" footer="Feedback goes straight to the people building Riffs.">
+    <ListRow icon="share-social" iconColor="#34C759" title="Invite friends" subtitle={joined ? `${joined} joined with your link` : 'Compare your favourite music'} onPress={() => router.push('/friends')} />
     <ListRow icon="chatbox-ellipses-outline" iconColor="#007AFF" title="Send feedback" onPress={() => router.push({ pathname: '/feedback', params: { from: 'settings' } })} />
   </ListGroup>;
 }
@@ -45,6 +45,7 @@ export default function Settings() {
   const [avatar, setAvatar] = useState(user?.avatar || '');
   const [password, setPassword] = useState(''), [newPassword, setNewPassword] = useState('');
   const [resetFeed, setResetFeed] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [changingPassword, setChangingPassword] = useState(false);
   const [deleting, setDeleting] = useState(false), [deletePassword, setDeletePassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -102,34 +103,40 @@ export default function Settings() {
     <Card style={{ gap: space.lg }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.md }}>
         <Avatar name={name || user.name} seed={user.handle} uri={avatar} size={56} />
-        <View style={{ flex: 1 }}><T v="headline">{user.name}</T><T v="footnote" tone="secondary">{user.handle}</T></View>
+        <View style={{ flex: 1 }}><T v="headline" numberOfLines={1}>{user.name}</T><T v="footnote" numberOfLines={1} tone="secondary">{user.handle}</T></View>
+        <Button label={editing ? 'Close' : 'Edit'} size="sm" variant="secondary" disabled={busy} onPress={() => setEditing(!editing)} />
       </View>
+      {editing && <>
       <View style={{ flexDirection: 'row', gap: space.sm }}>
-        <Button label="Choose photo" icon="image-outline" variant="secondary" size="md" disabled={busy} onPress={() => void run(choosePhoto)} />
-        {!!avatar && <Button label="Remove photo" variant="plain" size="md" disabled={busy} onPress={() => setAvatar('')} />}
+        <Button label="Choose photo" style={{ flex: 1 }} icon="image-outline" variant="secondary" size="md" disabled={busy} onPress={() => void run(choosePhoto)} />
+        {!!avatar && <Button label="Remove photo" style={{ flex: 1 }} variant="plain" size="md" disabled={busy} onPress={() => setAvatar('')} />}
       </View>
       <View>
         <TextField label="Display name" value={name} onChangeText={setName} maxLength={50} />
         <TextField label="Bio" value={bio} onChangeText={setBio} multiline maxLength={160} placeholder="What do you listen to?" hint={`${bio.length}/160`} />
         <TextField label="Music status" value={status} onChangeText={setStatus} maxLength={60} placeholder="An album, a mood, what’s on repeat…" hint={`${status.length}/60 · Shown on your profile`} />
-        <Button label="Save profile" loading={busy} disabled={!name.trim() || !profileChanged} onPress={() => void run(async () => { await updateProfile(name.trim(), bio.trim(), status.trim(), avatar); haptic.success(); setNotice('Profile saved.'); })} />
+        <Button label="Save profile" loading={busy} disabled={!name.trim() || !profileChanged} onPress={() => void run(async () => { await updateProfile(name.trim(), bio.trim(), status.trim(), avatar); haptic.success(); setEditing(false); setNotice('Profile saved.'); })} />
       </View>
+      </>}
     </Card>
     <BetaGroup />
     {(config?.spotify || spotifyConnected) && <ListGroup header="Spotify" footer="Connect for top tracks, playlist access and one-tap playback lookup. Only songs you choose to share appear to followers.">
       {config?.spotify && <ListRow title={spotifyConnected ? 'Reconnect Spotify' : 'Connect Spotify'} disabled={busy} icon="musical-notes" onPress={() => void run(connect)} />}
       {spotifyConnected && <ListRow title="Disconnect Spotify" disabled={busy} destructive onPress={() => void run(async () => { await api('/spotify', { method: 'DELETE' }); await refresh({ silent: true }); setNotice('Spotify disconnected.'); })} />}
     </ListGroup>}
-    <ListGroup header="Your music">
+    <ListGroup header="Your taste">
+      <ListRow icon="musical-notes-outline" title="Favourite artists" subtitle={user.favoriteArtists?.map(a => a.title).slice(0, 3).join(', ') || 'Personalise your picks'} onPress={() => router.push('/onboarding')} />
       <ListRow icon="refresh-outline" title="Clear feed feedback" subtitle="Restore hidden posts and remove More like this choices" disabled={busy} onPress={() => setResetFeed(true)} />
       <ListRow icon="file-tray-full-outline" title="Import ratings" onPress={() => router.push('/import-ratings')} />
       <ListRow icon="download-outline" title="Import a playlist" onPress={() => router.push('/import-playlist')} />
       <ListRow icon="headset-outline" title="Listening diary" onPress={() => router.push('/history')} />
+    </ListGroup>
+    <ListGroup header="Social">
       <ListRow icon="chatbubbles-outline" title="Messages" onPress={() => router.push('/messages')} />
       <ListRow icon="options-outline" title="Messages, alerts & email" onPress={() => router.push('/account-preferences')} />
       <ListRow icon="bookmark-outline" title="Saved picks & posts" onPress={() => router.push('/library')} />
       <ListRow icon="disc-outline" title="Listening clubs" onPress={() => router.push('/clubs')} />
-      <ListRow icon="musical-notes-outline" title="Set up your music profile" onPress={() => router.push('/onboarding')} />
+
     </ListGroup>
 
     <ListGroup header="Security">

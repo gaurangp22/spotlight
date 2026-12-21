@@ -5,7 +5,8 @@ import { activeKinds, categories } from '../lib/categories';
 import { searchCatalog, storefront } from '../lib/music';
 import { starterAlbums, starterArtists, starterSongs } from '../lib/starter';
 import { MusicItem, MusicKind } from '../lib/types';
-import { useAppActions, useSession } from '../store/AppContext';
+import { rotation } from '../lib/rotation';
+import { useAppActions, useSession, useSyncData } from '../store/AppContext';
 import { MusicRow } from './components';
 import { haptic } from './haptics';
 import { useRemote } from './remote';
@@ -32,11 +33,14 @@ export type StarterPick = MusicItem & { reason?: string };
  */
 export function useStarterPicks(kind: MusicKind, enabled = true) {
   const { user } = useSession();
+  const { ratings } = useSyncData();
   const musical = kind === 'song' || kind === 'album';
-  const { data } = useRemote<{ items: StarterPick[]; personalized: boolean; basis: string[] }>(`/recommendations?${new URLSearchParams({ kind, country: storefront() })}`, enabled && !!user && musical);
+  const { data, loading } = useRemote<{ items: StarterPick[]; personalized: boolean; basis: string[] }>(`/recommendations?${new URLSearchParams({ kind, country: storefront() })}`, enabled && !!user && musical);
   const stock = kind === 'song' ? starterSongs : kind === 'album' ? starterAlbums : kind === 'artist' ? starterArtists : [];
-  if (user && musical && data?.personalized && data.items.length) return { items: data.items, personalized: true, basis: data.basis };
-  return { items: stock as StarterPick[], personalized: false, basis: [] as string[] };
+  const personalized = !!(user && musical && data?.personalized && data.items.length);
+  const pool = personalized ? data.items : stock;
+  const items = useMemo(() => user ? rotation(pool, user.favoriteArtists || [], ratings) : pool, [pool, user, ratings]);
+  return { items: items as StarterPick[], personalized, basis: personalized ? data.basis : [] as string[], loading };
 }
 
 type MusicPickerProps = {

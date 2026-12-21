@@ -62,7 +62,7 @@ async function testStoryExports() {
     // 1. iOS 3x: verify 1080x1920 -> 360x640 pt capture AND clean fallback when Instagram is not installed.
     let capturedOpts = null;
     let sharedWithSheet = false;
-    let shareSingleCalled = false;
+    let shareSingleCalled = false, target;
     const released = [];
     const saved = [];
 
@@ -86,12 +86,13 @@ async function testStoryExports() {
         __esModule: true,
         default: {
           isPackageInstalled: async () => ({ isInstalled: androidInstalled }),
-          shareSingle: async () => {
+          shareSingle: async options => {
+            target = options;
             shareSingleCalled = true;
             if (shareSingleThrows) throw new Error('FileProvider failed');
           },
         },
-        Social: { InstagramStories: 'instagramstories' },
+        Social: { Instagram: 'instagram', InstagramStories: 'instagramstories' },
       },
       './saveVideo': {
         saveVideoToLibrary: async (uri, kind) => { saved.push({ uri, kind }); },
@@ -130,6 +131,14 @@ async function testStoryExports() {
     assert.equal(saved.length, 1);
     assert.equal(saved[0].kind, 'photo');
     assert.ok(released.includes('file:///tmp/card.png'));
+    const direct = makeStory({ os: 'android', ratio: 3, androidInstalled: true });
+    await direct.openInstagram('file:///tmp/video.mp4', 'video/mp4');
+    assert.equal(target.backgroundVideo, 'file:///tmp/video.mp4');
+    delete process.env.EXPO_PUBLIC_META_APP_ID;
+    const chooser = makeStory({ os: 'android', ratio: 3, androidInstalled: true });
+    assert.equal(await chooser.openInstagram('file:///tmp/card.png', 'image/png'), true);
+    assert.equal(target.social, 'instagram');
+    assert.equal(target.url, 'file:///tmp/card.png');
   } finally {
     if (prevAppId === undefined) delete process.env.EXPO_PUBLIC_META_APP_ID;
     else process.env.EXPO_PUBLIC_META_APP_ID = prevAppId;
@@ -310,6 +319,17 @@ function testNativeModuleGuards() {
 }
 
 (async () => {
+  const { rotation } = loadTsModule('src/lib/rotation.ts', {});
+  const artist = title => ({ title, kind: 'artist', id: title, artist: 'Artist' });
+  const song = (name, title) => ({ kind: 'song', title, artist: name, id: title });
+  const pool = [artist('Metallica'), artist('SZA'), artist('Taylor Swift')];
+  assert.equal(rotation(pool, [artist('Kendrick Lamar')], [])[0].title, 'SZA');
+  const track = song('SZA', 'Saturn');
+  const candidates = [song('SZA Tribute', 'Cover'), track, { ...track, id: 'duplicate' }, song('SZA & Drake', 'Collab')];
+  assert.deepEqual(rotation(candidates, [artist('SZA')], [], true).map(x => x.title), ['Saturn', 'Collab']);
+  assert.equal(rotation(candidates, [], [], true).length, 0);
+  assert.equal(rotation(candidates, [artist('Radiohead')], [{item: song('SZA', 'Good Days'), tier: 2}], true).length, 0);
+  assert.equal(rotation(pool, [], [{ item: track, tier: 0 }]).some(a => a.title === 'SZA'), false);
   testViewShotPixels();
   await testStoryExports();
   await testSaveVideo();

@@ -1,4 +1,5 @@
-import { copySticker, exportCard, canSendStory } from '../lib/story';
+import { RiffsLockup } from './brand';
+import { copySticker, exportCard, canSendStory, directStory } from '../lib/story';
 import React, { useRef, useState } from 'react';
 import { Platform, Text, useWindowDimensions, View } from 'react-native';
 import { shareLink } from '../lib/links';
@@ -24,8 +25,8 @@ export type Colors = (typeof templates)[Template];
 export type Format = 'post' | 'story';
 
 
-export function Wordmark({ color, accent, size = 15 }: { color: string; accent: string; size?: number }) {
-  return <Text style={{ fontFamily: font.heavy, fontSize: size, letterSpacing: -0.4, color }}>Riffs<Text style={{ color: accent }}>.</Text></Text>;
+export function Wordmark({ color, size = 15 }: { color: string; accent: string; size?: number }) {
+  return <RiffsLockup height={size * 1.2} color={color} />;
 }
 
 function Overline({ t, children }: { t: Colors; children: React.ReactNode }) {
@@ -200,7 +201,7 @@ export function ShareStudio({ handle, filename, footer, link, note, children, sc
     </View>
     {!!status && <T center accessibilityLiveRegion="polite" v="subhead" weight="semibold">{status}</T>}
     <T center v="footnote" tone="secondary">{note}</T>
-    <Button label={instagram ? 'Open Instagram Stories' : downloadOnly ? 'Download image' : shareLabel}
+    <Button label={instagram ? (directStory ? 'Open Instagram Stories' : 'Share to Instagram') : downloadOnly ? 'Download image' : shareLabel}
       icon={instagram ? 'logo-instagram' : downloadOnly ? 'download-outline' : 'share-outline'}
       loading={!!sharing} onPress={() => void exportImage(instagram ? 'instagram' : downloadOnly ? 'save' : 'share')} />
     <View style={{ flexDirection: 'row', gap: 8 }}>

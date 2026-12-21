@@ -8,7 +8,8 @@ import { useAppActions, useSession } from '../../store/AppContext';
 import { ListScreen, SignInGate } from '../../ui/components';
 import { MusicPicker } from '../../ui/MusicPicker';
 import { haptic } from '../../ui/haptics';
-import { useRemote } from '../../ui/remote';
+import * as Clipboard from 'expo-clipboard';
+import { chatDrafts, useRemote } from '../../ui/remote';
 import { Artwork, Avatar, Button, Card, Dialog, IconButton, Ionicons, Sheet, T, Tap, TextField } from '../../ui/primitives';
 import { curve, font, gutter, noOutline, radius, space, useTheme } from '../../ui/theme';
 
@@ -159,8 +160,18 @@ const MessageComposer = React.memo(function MessageComposer({
   onSend: (payload: { clientId: string; text: string; item: MusicItem | null }) => void;
 }) {
   const { c } = useTheme();
-  const [text, setText] = useState('');
-  const [item, setItem] = useState<MusicItem | null>(null);
+  const { setNotice } = useAppActions();
+  const draftKey = userId + ':' + conversationId;
+  const input = useRef<TextInput>(null);
+  const [text, setText] = useState(() => chatDrafts.get(draftKey)?.text || '');
+  const [item, setItem] = useState<MusicItem | null>(() => chatDrafts.get(draftKey)?.item ?? null);
+  useEffect(() => { if (replying) input.current?.focus(); }, [replying]);
+  useEffect(() => {
+    chatDrafts.delete(draftKey);
+    if (!text.trim() && !item) return;
+    chatDrafts.set(draftKey, { text, item });
+    if (chatDrafts.size > 30) chatDrafts.delete(chatDrafts.keys().next().value!);
+  }, [draftKey, text, item]);
   const [picking, setPicking] = useState(false);
   const draftNonce = useRef('');
   const typingSent = useRef(0);
@@ -187,9 +198,10 @@ const MessageComposer = React.memo(function MessageComposer({
     haptic.select();
     const clientId = draftNonce.current || nonce();
     const payload = { clientId, text, item };
+    chatDrafts.delete(draftKey);
     setText(''); setItem(null); draftNonce.current = ''; typingSent.current = 0;
     onSend(payload);
-  }, [item, onSend, text]);
+  }, [item, onSend, text, draftKey]);
 
   const canSend = !!text.trim() || !!item;
   return <View style={{ gap: space.sm }}>
@@ -206,6 +218,13 @@ const MessageComposer = React.memo(function MessageComposer({
       </View>
       <View style={{ flexDirection: 'row', gap: space.sm, justifyContent: 'center', flexWrap: 'wrap' }}>
         <Button label="Reply" icon="arrow-undo-outline" variant="secondary" size="sm" inline onPress={() => onReplySelected(selected)} />
+        {!!selected.text && <Button label="Copy" icon="copy-outline" variant="secondary" size="sm" inline onPress={async () => {
+          try {
+            const copied = await Clipboard.setStringAsync(selected.text);
+            setNotice(copied ? 'Message copied' : 'Couldn’t copy the message');
+            if (copied) onClearSelected();
+          } catch { setNotice('Couldn’t copy the message'); }
+        }} />}
         {selected.sender.id === userId
           ? <Button label="Remove" icon="trash-outline" variant="destructive" size="sm" inline onPress={() => onRemoveSelected(selected)} />
           : <Button label="Report" icon="flag-outline" variant="secondary" size="sm" inline onPress={() => onReportSelected(selected)} />}
@@ -222,16 +241,16 @@ const MessageComposer = React.memo(function MessageComposer({
       <IconButton icon="close" label="Remove song" size={32} filled={false} tone="secondary" onPress={() => change(text, null)} />
     </View>}
     <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: space.sm }}>
-      <IconButton icon="musical-notes" label="Share a song" size={40} onPress={() => setPicking(true)} />
-      <View style={{ flex: 1, minHeight: 40, maxHeight: 120, borderRadius: 20, backgroundColor: c.fill, paddingHorizontal: 14, justifyContent: 'center', ...curve }}>
-        <TextInput value={text} onChangeText={(value) => change(value)} placeholder={otherFirstName ? `Message ${otherFirstName}` : 'Message'} placeholderTextColor={c.tertiary}
+      <IconButton icon="musical-notes" label="Share a song" size={44} onPress={() => setPicking(true)} />
+      <View style={{ flex: 1, minHeight: 44, maxHeight: 120, borderRadius: 22, backgroundColor: c.fill, paddingHorizontal: 14, justifyContent: 'center', ...curve }}>
+        <TextInput ref={input} value={text} onChangeText={(value) => change(value)} placeholder={otherFirstName ? `Message ${otherFirstName}` : 'Message'} placeholderTextColor={c.tertiary}
           multiline numberOfLines={Platform.OS === 'web' ? 1 : undefined} maxLength={2000} accessibilityLabel="Message" onSubmitEditing={send} blurOnSubmit={false} onBlur={() => signalTyping(false)}
           // A multiline box never submits on the web, so Enter sends there and Shift+Enter adds a line.
           onKeyPress={Platform.OS === 'web' ? (e) => { const key = e.nativeEvent as { key: string; shiftKey?: boolean }; if (key.key === 'Enter' && !key.shiftKey) { e.preventDefault(); send(); } } : undefined}
           style={{ fontFamily: font.regular, fontSize: 16, lineHeight: 21, color: c.text, paddingVertical: 9, ...noOutline }} />
       </View>
       <Tap onPress={send} disabled={!canSend} accessibilityLabel="Send" scaleTo={0.9}
-        style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: canSend ? c.accentFill : c.fill, alignItems: 'center', justifyContent: 'center' }}>
+        style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: canSend ? c.accentFill : c.fill, alignItems: 'center', justifyContent: 'center' }}>
         <Ionicons name="arrow-up" size={22} color={canSend ? c.onAccent : c.tertiary} />
       </Tap>
     </View>

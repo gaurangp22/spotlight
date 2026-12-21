@@ -10,11 +10,11 @@ export function RiffsMark({ size = 32 }: { size?: number }) {
 }
 
 /** Mark plus the solid RIFFS wordmark, for headers. */
-export function RiffsLockup({ height = 30 }: { height?: number }) {
+export function RiffsLockup({ height = 30, color }: { height?: number; color?: string }) {
   const { c } = useTheme();
   return <View accessible accessibilityRole="image" accessibilityLabel="Riffs" style={{ flexDirection: 'row', alignItems: 'center', gap: height * 0.22 }}>
-    <RiffsMark size={height} />
-    <Image source={require('../../assets/brand/riffs-wordmark.png')} tintColor={c.text} style={{ height: height * 0.62, width: height * 0.62 * 600 / 280 }} contentFit="contain" />
+    {color ? <Image source={require('../../assets/brand/riffs-mark-white.png')} tintColor={color} style={{ width: height, height }} contentFit="contain" /> : <RiffsMark size={height} />}
+    <Image source={require('../../assets/brand/riffs-wordmark.png')} tintColor={color ?? c.text} style={{ height: height * 0.62, width: height * 0.62 * 600 / 280 }} contentFit="contain" />
   </View>;
 }
 
